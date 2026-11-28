@@ -22,7 +22,7 @@ function setup(transform){
     querySelectorAll(selector){if(selector==='input:checked')return this.inputs.filter(n=>n.checked);if(selector==='input,select,textarea,button'){const block=html.match(new RegExp('<form id="'+this.id+'"[^>]*>(.*?)</form>','s'))?.[1]||'';return [...block.matchAll(/<(?:input|select|textarea|button)[^>]*\bid="([^"]+)"/g)].map(m=>el(m[1]));}return [];}
     addEventListener(type,fn){this.listeners[type]=fn;}
     setAttribute(key,value){this.attributes[key]=String(value);}
-    focus(){this.focused=true;}
+    focus(){if(document.activeElement)document.activeElement.focused=false;document.activeElement=this;this.focused=true;}
   }
   const el=id=>{if(!elements.has(id))elements.set(id,new Element(id));return elements.get(id);};
   for(const match of html.matchAll(/<(?:button|input|textarea|select|div|form|section|tbody|span|p)\b[^>]*\bid="([^"]+)"[^>]*>/g)){const node=el(match[1]);node.checked=/\bchecked\b/.test(match[0]);node.disabled=/\bdisabled\b/.test(match[0]);node.hidden=/\bhidden\b/.test(match[0]);node.multiple=/\bmultiple\b/.test(match[0]);}
@@ -47,6 +47,52 @@ test('five real navigation handlers and keyboard navigation preserve selected st
   for(let i=1;i<=5;i++){f.click('step-'+i);assert.equal(f.el('stage-'+i).hidden,false);assert.equal(f.el('step-'+i).attributes['aria-current'],'step');}
   f.fire('step-5','keydown',{key:'Home'});assert.equal(f.el('stage-1').hidden,false);assert.equal(f.el('step-1').focused,true);
   assert.match(f.el('synthetic-notice').textContent,/合成/);assert.match(f.el('draft-meta').textContent,/无本页修改/);
+});
+
+function openMissingVisit(f, rule, choice) {
+  f.el('missing-'+rule).value=choice;
+  f.fire('visit-completeness','click',{target:{closest:()=>({dataset:{coverageRule:rule}})}});
+}
+
+test('select a missing severity in a different case and return to its original option',()=>{
+  const f=setup(), choice=f.el('missing-severity').options.at(-1).value;
+  const [caseId,visitId]=choice.split('|');
+  openMissingVisit(f,'severity',choice);
+  assert.equal(f.el('case-select').value,caseId);
+  assert.equal(f.el('visit-select').value,visitId);
+  assert.equal(f.el('visit-select').focused,true);
+  assert.equal(f.el('stage-2').hidden,false);
+  assert.ok(/<button\b[^>]*\bid="return-to-completeness"/.test(html),'The synthetic visit page must provide the return button');
+  assert.equal(f.el('return-to-completeness').hidden,false);
+  f.el('visit-completeness').open=false;
+  f.click('return-to-completeness');
+  assert.equal(f.el('stage-1').hidden,false);
+  assert.equal(f.el('stage-2').hidden,true);
+  assert.equal(f.el('visit-completeness').open,true);
+  assert.equal(f.el('missing-severity').focused,true);
+  assert.equal(f.el('missing-severity').value,choice);
+  assert.equal(f.downloads.length,0);
+});
+
+test('regular stage navigation discards the origin and a new missing field sets its own return target',()=>{
+  const f=setup(), back=f.el('return-to-completeness'), severity=f.el('missing-severity');
+  f.click('step-2');
+  assert.equal(back.hidden,true);
+  f.click('step-1');
+  openMissingVisit(f,'severity',severity.options.at(-1).value);
+  f.click('step-3');
+  f.click('step-2');
+  assert.equal(back.hidden,true);
+  f.click('step-1');
+  // Represent a second missing-field control using another visit from the synthetic snapshot.
+  const value=severity.options[0].value, tongue=f.el('missing-tongue_codes');
+  tongue.innerHTML='<option value="'+value+'">'+value+'</option>';
+  openMissingVisit(f,'tongue_codes',value);
+  assert.equal(back.hidden,false);
+  f.click('return-to-completeness');
+  assert.equal(tongue.focused,true);
+  assert.equal(tongue.value,value);
+  assert.equal(f.el('stage-1').hidden,false);
 });
 
 test('source filters and dependent approval protection use the actual edit form',async()=>{
@@ -120,6 +166,75 @@ test('rehearsal actual submit gates reveal, exports the recorded reasoning and c
   f.change('case-select','C-SYN-03');f.change('visit-select','V-2');assert.match(f.el('training-previous').innerHTML,/无顺序明确/);
 });
 
+test('reselecting a visit preserves its rehearsal draft and its last explicit submission',async()=>{
+  const f=setup(), rationale=f.el('training-rationale');
+  f.click('step-5');f.change('visit-select','V-2');
+  f.setFields({'training-syndrome':'Synthetic syndrome.','training-principle':'Synthetic principle.',
+    'training-plan':'Synthetic plan.','training-rationale':'First submitted reasoning.'});
+  f.fire('timeline','click',{target:{closest:()=>({dataset:{visit:'V-2'}})}});
+  assert.equal(rationale.value,'First submitted reasoning.');
+  assert.equal(f.el('training-reveal').hidden,true);
+  f.submit('training-form');
+  rationale.value='Edits after saving.';
+  f.change('visit-select','V-2');
+  assert.equal(rationale.value,'Edits after saving.');
+  assert.equal(f.el('training-reveal').hidden,false);
+  f.click('export-attempt');
+  const saved=JSON.parse(await f.downloads.at(-1).blob.text());
+  assert.equal(saved.learner_reasoning.rationale,'First submitted reasoning.');
+  const fresh=setup();
+  fresh.click('step-5');fresh.change('visit-select','V-2');
+  assert.equal(fresh.el('training-rationale').value,'');
+  assert.equal(fresh.el('training-reveal').hidden,true);
+  fresh.click('export-attempt');
+  assert.equal(fresh.downloads.length,0);
+});
+
+test('the same visit ID in two cases keeps distinct drafts and explicit attempts across indirect navigation',async()=>{
+  const f=setup(), first='C-SYN-01', second='C-SYN-02', visit='V-2';
+  const rationale=f.el('training-rationale');
+  const submitRationale=value=>{
+    f.setFields({'training-syndrome':'Synthetic syndrome.','training-principle':'Synthetic principle.',
+      'training-plan':'Synthetic plan.','training-rationale':value});
+    f.submit('training-form');
+  };
+  const verifyAttempt=async(caseId,reason)=>{
+    f.click('export-attempt');
+    const saved=JSON.parse(await f.downloads.at(-1).blob.text());
+    assert.equal(saved.case_id,caseId);assert.equal(saved.visit_id,visit);
+    assert.equal(saved.learner_reasoning.rationale,reason);
+  };
+  f.click('step-5');f.change('visit-select',visit);
+  submitRationale('Submitted for first case.');
+  rationale.value='Revised text for first case.';
+  f.click('step-1');
+  openMissingVisit(f,'severity',second+'|'+visit);
+  f.click('step-5');
+  assert.equal(rationale.value,'');
+  assert.equal(f.el('training-reveal').hidden,true);
+  rationale.value='Draft for second case.';
+  f.click('step-2');
+  f.click('export-scope');
+  const scope=JSON.parse(await f.downloads.at(-1).blob.text());
+  const index=scope.pair_rows.findIndex(row=>row.case_id===first&&row.to_visit_id===visit);
+  assert.ok(index>=0);
+  f.fire('scope-panel','click',{target:{closest:()=>({dataset:{scopePair:String(index)}})}});
+  f.click('step-5');
+  assert.equal(rationale.value,'Revised text for first case.');
+  assert.equal(f.el('training-reveal').hidden,false);
+  await verifyAttempt(first,'Submitted for first case.');
+  f.change('case-select',second);f.change('visit-select',visit);
+  assert.equal(rationale.value,'Draft for second case.');
+  assert.equal(f.el('training-reveal').hidden,true);
+  const count=f.downloads.length;f.click('export-attempt');assert.equal(f.downloads.length,count);
+  submitRationale('Submitted for second case.');
+  rationale.value='Later edits for second case.';
+  await verifyAttempt(second,'Submitted for second case.');
+  f.change('case-select',first);f.change('visit-select',visit);
+  assert.equal(rationale.value,'Revised text for first case.');
+  await verifyAttempt(first,'Submitted for first case.');
+});
+
 test('rehearsal reveals only loaded annotations so its exported content hash remains truthful',async()=>{
   const f=setup();f.change('annotation-select','A-SYN-01');f.el('annotation-statement').value='DRAFT MENTOR ALTERED';f.submit('annotation-form');assert.equal(f.el('annotation-message').attributes['data-error'],'false');f.change('visit-select','V-2');
   f.setFields({'training-syndrome':'Synthetic reasoning.','training-principle':'Synthetic principle.','training-plan':'Synthetic plan.','training-rationale':'Synthetic rationale.'});f.submit('training-form');assert.doesNotMatch(f.el('training-reveal').innerHTML,/DRAFT MENTOR ALTERED/);assert.ok(f.el('training-reveal').innerHTML.includes(source.bundle.annotations[0].statement));f.click('export-attempt');assert.equal(JSON.parse(await f.downloads[0].blob.text()).bundle_sha256,source.view.validation.content_sha256);
@@ -127,10 +242,17 @@ test('rehearsal reveals only loaded annotations so its exported content hash rem
 
 test('nonsynthetic pages remain read-only even when disabled actions are invoked directly',()=>{
   const f=setup(p=>{p.bundle.synthetic=false;p.bundle.local_authorization=true;p.bundle.deidentified=true;});assert.match(f.el('global-status').textContent,/受控 work 目录/);assert.equal(f.el('export-draft').disabled,true);assert.equal(f.el('annotation-statement').disabled,true);assert.equal(f.el('training-rationale').disabled,true);
+  openMissingVisit(f,'severity',f.el('missing-severity').options.at(-1).value);
+  assert.equal(f.el('stage-1').hidden,false);
+  assert.equal(f.el('return-to-completeness').hidden,true);
   for(const id of ['save-review','save-annotation','save-experience','save-rehearsal'])assert.equal(f.el(id).disabled,true);
   f.change('review-record','SRC-SYN-C');f.change('review-status','confirmed');f.el('review-reviewer').value='R-SYN-01';f.submit('review-form');assert.match(f.el('source-rows').innerHTML,/pending/);
   f.change('annotation-select','A-SYN-01');f.el('annotation-statement').value='Attempted clinical edit.';f.submit('annotation-form');f.change('annotation-select','A-SYN-01');assert.equal(f.el('annotation-statement').value,source.bundle.annotations[0].statement);
   f.change('experience-select','E-SYN-01');f.el('experience-title').value='Attempted clinical experience edit';f.submit('experience-form');f.change('experience-select','E-SYN-01');assert.equal(f.el('experience-title').value,source.bundle.experiences[0].title);
   f.setFields({'training-syndrome':'Synthetic reasoning.','training-principle':'Synthetic principle.','training-plan':'Synthetic plan.','training-rationale':'Synthetic rationale.'});f.submit('training-form');assert.equal(f.el('training-reveal').hidden,true);f.click('export-draft');f.click('export-attempt');assert.equal(f.downloads.length,0);assert.match(f.el('draft-meta').textContent,/无本页修改/);
   f.click('step-2');f.change('visit-select','V-2');assert.match(f.el('visit-comparison').innerHTML,/记录处方/);f.click('step-4');assert.match(f.el('search-results').innerHTML,/候选访次/);
+  f.change('visit-select','V-1');
+  assert.equal(f.el('training-rationale').value,'');
+  assert.equal(f.el('training-reveal').hidden,true);
+  f.click('export-attempt');assert.equal(f.downloads.length,0);
 });

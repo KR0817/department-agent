@@ -162,13 +162,16 @@ class CareTests(unittest.TestCase):
 
     def test_business_authority_must_match_patient_and_completion_mode(self):
         row = {'id': 'queue', 'patient_id': 'SIM-A', 'task_id': 'task', 'due_date': '2026-09-01',
-               'window_start': '2026-08-18', 'window_end': '2026-09-15', 'status': 'pending_send'}
+               'window_start': '2026-08-18', 'window_end': '2026-09-15', 'status': 'pending_send', 'index_date': '2026-06-01'}
         task = {'id': 'task', 'patient': 'Patient/fhir-a', 'status': 'completed',
-                'completion_mode': 'reviewed-visit-only', 'evidence': ['Encounter/sim']}
+                'completion_mode': 'reviewed-visit-only', 'evidence': ['Encounter/sim'],
+                'binding': {'status': 'verified', 'patient_id': 'SIM-A', 'index_date': row['index_date']}}
         self.assertEqual(care.business_plans('SIM-A', [row], [task], '2026-10-24', 'fhir-a')['status'], 'completed')
         self.assertEqual(care.business_plans('SIM-A', [row], [task], '2026-10-24', 'other')['status'], 'unknown')
+        different_day = {**row, 'index_date': '2026-06-02'}
+        self.assertEqual(care.business_plans('SIM-A', [different_day], [task], '2026-10-24', 'fhir-a')['status'], 'unknown')
         task['completion_mode'] = 'legacy-unverified'
-        self.assertEqual(care.business_plans('SIM-A', [row], [task], '2026-10-24', 'fhir-a')['status'], 'overdue')
+        self.assertEqual(care.business_plans('SIM-A', [row], [task], '2026-10-24', 'fhir-a')['status'], 'unknown')
 
     def test_frozen_scenarios_are_repeatable_and_keep_fifty_patient_identity(self):
         overview = load_demo_overview()

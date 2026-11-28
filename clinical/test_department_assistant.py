@@ -40,7 +40,27 @@ class AssistantTests(unittest.TestCase):
             self.assertIsNone(result['task'])
             self.assertFalse(result['model_called'])
         self.assertEqual(assistant.plan({'instruction': 'search cases', 'task': 'auto'})['task'], 'cases')
+        question = 'CRP \u548c ESR \u6709\u4f55\u533a\u522b\uff1f'
+        routed = assistant.plan({'instruction': question, 'task': 'auto'})
+        self.assertEqual((routed['task'], routed['steps']), ('knowledge', ['ask', 'read_evidence']))
+        criteria = '\u5e72\u71e5\u7efc\u5408\u5f81\u8bca\u65ad\u6807\u51c6'
+        self.assertEqual(assistant.plan({'instruction': criteria, 'task': 'auto'})['task'], 'knowledge')
+        self.assertEqual(assistant.plan({'instruction': 'search cases: ' + criteria, 'task': 'auto'})['task'], 'cases')
         self.assertEqual(assistant.plan({'instruction': 'intake and prescriptions', 'task': 'intake'})['task'], 'intake')
+
+    def test_colloquial_questions_and_workspace_operations_route_by_intent(self):
+        prompts = {'knowledge': ('\u5e72\u71e5\u7efc\u5408\u5f81', '\u6211\u60f3\u4e86\u89e3\u4e00\u4e0b\u5e72\u71e5\u7efc\u5408\u5f81', '\u5e72\u71e5\u7efc\u5408\u5f81\u548b\u67e5',
+                                 '\u65b9\u5242\u548c\u5904\u65b9\u6709\u4ec0\u4e48\u533a\u522b', '\u533b\u5b66\u7edf\u8ba1\u4e2d\u7684\u503e\u5411\u8bc4\u5206\u5339\u914d', '\u65b9\u5242\u7684\u836f\u7406\u4f5c\u7528',
+                                 '\u8bf4\u8bf4\u836f\u7269\u7684\u5242\u91cf\u53cd\u5e94\u5173\u7cfb'),
+                   'cases': ('\u5e2e\u6211\u627e\u4ee5\u524d\u7684\u533b\u6848\uff0c\u770b\u770b\u5f53\u65f6\u600e\u4e48\u5904\u7406', '\u68c0\u7d22\u65e2\u5f80\u75c5\u5386'),
+                   'prescriptions': ('\u5bf9\u6bd4\u4e24\u5f20\u5904\u65b9\u6709\u4f55\u533a\u522b', '\u7ed9\u8fd9\u4f4d\u60a3\u8005\u5f00\u4e2a\u65b9'),
+                   'intake': ('\u5e2e\u6211\u5f55\u5165\u95e8\u8bca\u8bb0\u5f55', '\u6574\u7406\u75c5\u5386\uff0c\u8bf4\u660e\u5982\u4f55\u6cbb\u7597')}
+        for task, questions in prompts.items():
+            for question in questions:
+                with self.subTest(question=question):
+                    answer = assistant.plan({'instruction':question, 'task':'auto'})
+                    self.assertEqual(answer['task'], task)
+                    self.assertFalse(answer['model_called'])
 
     def test_invalid_inputs_are_bounded(self):
         invalid = []

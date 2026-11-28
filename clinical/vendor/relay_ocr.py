@@ -47,7 +47,7 @@ class LocalTesseractOcr:
         self.tessdata_dir = tessdata_dir
 
     @classmethod
-    def from_environment(cls) -> "LocalTesseractOcr":
+    def from_environment(cls, *, default_language: str | None = None) -> "LocalTesseractOcr":
         configured_path = os.getenv("TESSERACT_EXECUTABLE")
         executable = Path(configured_path) if configured_path else None
         configured_tessdata = os.getenv("TESSERACT_TESSDATA_DIR")
@@ -58,7 +58,8 @@ class LocalTesseractOcr:
             tessdata_dir = project_tessdata
         else:
             tessdata_dir = None
-        default_language = "chi_sim+eng" if tessdata_dir == project_tessdata else "eng"
+        if default_language is None:
+            default_language = "chi_sim+eng" if tessdata_dir == project_tessdata else "eng"
         return cls(
             executable=executable,
             language=os.getenv("TESSERACT_LANGUAGE", default_language),
@@ -75,6 +76,20 @@ class LocalTesseractOcr:
             return Path(program_files) / "Tesseract-OCR" / "tesseract.exe"
         return Path("tesseract")
 
+    def ready(self) -> bool:
+        if not self.executable.is_file() or (self.tessdata_dir is not None and not self.tessdata_dir.is_dir()):
+            return False
+        command = [str(self.executable)]
+        if self.tessdata_dir is not None:
+            command.extend(["--tessdata-dir", str(self.tessdata_dir)])
+        try:
+            result = subprocess.run(command + ["--list-langs"], capture_output=True,
+                                    text=True, encoding="utf-8", errors="replace", check=True, timeout=3)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        available = {line.strip() for line in result.stdout.splitlines()}
+        return set(self.language.split("+")) <= available
+
     def _extract_output(
         self,
         image_path: Path,
@@ -85,6 +100,8 @@ class LocalTesseractOcr:
             raise LocalOcrUnavailable("local_tesseract_not_available")
         if self.tessdata_dir is not None and not self.tessdata_dir.is_dir():
             raise LocalOcrUnavailable("local_tessdata_not_available")
+        if not self.ready():
+            raise LocalOcrUnavailable("local_tesseract_languages_unavailable")
         if not image_path.is_file():
             raise LocalOcrFailed("synthetic_upload_not_found")
         extraction_command = [str(self.executable), str(image_path), "stdout"]

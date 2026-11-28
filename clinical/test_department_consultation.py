@@ -3,6 +3,7 @@ import copy
 import json
 from pathlib import Path
 import unittest
+from contextlib import nullcontext
 from unittest.mock import Mock, patch
 
 import httpx
@@ -138,6 +139,9 @@ class ConsultationTests(unittest.TestCase):
 
 
 class ProviderTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch('kimi_binding._record', lambda provider: nullcontext(None)))
+
     @classmethod
     def setUpClass(cls):
         load_package('app', ROOT / 'knowledge/app')

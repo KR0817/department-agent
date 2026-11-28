@@ -10,6 +10,17 @@ import source_map
 
 
 class SourceMapTests(unittest.TestCase):
+    def test_original_utf16_offsets_cover_cross_line_and_repeated_excerpts(self):
+        original = '  \U0001f4c4\u3000A\U00020000  12\n g/L\tA\U00020000 12 g/L  '
+        quote = 'A\U00020000 12 g/L'
+        page = {'page': 1, 'text': original, 'lines': []}
+        found = source_map.locate({'pages': [page]}, quote)
+        self.assertEqual(len(found), 2)
+        encoded = original.encode('utf-16-le')
+        slices = [encoded[2*m['text_start_utf16']:2*m['text_end_utf16']].decode('utf-16-le')
+                  for m in found]
+        self.assertEqual(slices, ['A\U00020000  12\n g/L', quote])
+
     def test_duplicate_excerpts_expose_all_matches_across_pages(self):
         pages = [{'page': 1, 'text': 'IgG 12 g/L\nIgG 12 g/L', 'lines': []},
                  {'page': 2, 'text': 'IgG 12 g/L', 'lines': []}]

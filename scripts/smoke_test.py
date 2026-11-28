@@ -122,6 +122,14 @@ def knowledge_flow(client, checks):
                  and catalog['model'] == 'not_connected' and catalog['model_status'] == 'not_run')
     payload = {'question': catalog['example_question'], 'disease': 'all', 'source_id': 'all',
                'index_sha256': catalog['index_sha256']}
+    direct = checks.response('department_qa', client.post(KNOWLEDGE + '/ask', json={
+        'question': catalog['example_question'], 'public_question': False})).json()
+    checks.check('department_qa_anchored_hit', direct['status'] == 'answered' and direct['origin'] == 'knowledge_base'
+                 and bool(direct['answer']) and bool(direct['sources'][0]['quote']) and direct['model'] is None)
+    miss = checks.response('department_qa_demo_miss', client.post(KNOWLEDGE + '/ask', json={
+        'question': 'A question outside the synthetic fixture', 'public_question': True})).json()
+    checks.check('department_qa_demo_stays_local', miss['status'] == 'insufficient' and not miss['sources']
+                 and miss['origin'] is None)
     answer = checks.response('knowledge_fixed_example', client.post(KNOWLEDGE + '/extract', json=payload)).json()
     checks.check('knowledge_no_model_or_clinical_approval', answer['status'] == 'extracts'
                  and answer['data_origin'] == 'synthetic' and answer['model_called'] is False

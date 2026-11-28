@@ -9,7 +9,7 @@ import threading
 import time
 import uuid
 
-from app.core import ROOT, parse_json, require_text
+from app.core import CODE_ROOT, ROOT, parse_json, require_text
 from app.benchmark import exact_fields, resolve_quotes
 from app.local_model import MAX_RESPONSE, probe, request_json
 from app.answerability import CRITERIA_INTENTS, complete_group, criteria_candidates, question_intent, requested_disease
@@ -69,7 +69,7 @@ def docker_completion(request):
     args = ["run", "--rm", "--pull", "never", "--name", name, "--read-only", "--log-driver", "none",
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "64", "--user", "65534:65534",
         "--network", "container:" + CONTAINER, "--workdir", "/evaluation", "--interactive",
-        "--mount", "type=bind,source=" + str(ROOT / "app") + ",target=/evaluation/app,readonly",
+        "--mount", "type=bind,source=" + str(CODE_ROOT / "app") + ",target=/evaluation/app,readonly",
         "--env", "PYTHONDONTWRITEBYTECODE=1", "--entrypoint", "python", HELPER_IMAGE,
         "-m", "app.extractive", "--bridge"]
     data = json.dumps(request, ensure_ascii=False).encode("utf-8")
@@ -445,7 +445,7 @@ def make_extractor(index=None, transport=docker_completion, model=MODEL):
             return None
         return render_section(source, original)
 
-    return {"catalog": catalog, "extract": extract, "page": page, "section": section}
+    return {"catalog": catalog, "extract": extract, "page": page, "section": section, "index": index}
 
 
 if __name__ == "__main__":

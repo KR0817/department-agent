@@ -1,4 +1,4 @@
-"""Bounded model transports; credentials stay in the server process environment."""
+"""Bounded model transports with server-side credential resolution."""
 import importlib
 import copy
 import json
@@ -7,13 +7,9 @@ import re
 import time
 
 import httpx
+import kimi_binding
 
-API_PROVIDERS = {
-    'deepseek': {'url': 'https://api.deepseek.com/chat/completions',
-                 'key_env': 'DEEPSEEK_API_KEY', 'model_env': 'DEPARTMENT_DEEPSEEK_MODEL', 'model': 'deepseek-flash'},
-    'kimi': {'url': 'https://api.moonshot.cn/v1/chat/completions',
-             'key_env': 'MOONSHOT_API_KEY', 'model_env': 'DEPARTMENT_KIMI_MODEL', 'model': 'kimi-k2.6'},
-}
+API_PROVIDERS = kimi_binding.API_PROVIDERS
 API_OUTPUT_TOKENS = 4096
 
 
@@ -25,12 +21,17 @@ class ModelError(Exception):
         self.code = code
 
 
-def model_configuration(provider='local'):
+def model_configuration(provider='local', *, default_model=None):
     """Never return a key, endpoint override, environment dump or upstream error."""
     if provider in API_PROVIDERS:
         entry = API_PROVIDERS[provider]
-        model = os.environ.get(entry['model_env'], entry['model'])
-        configured = bool(os.environ.get(entry['key_env']))
+        try:
+            bound = kimi_binding.binding_status(provider) == 'bound'
+        except kimi_binding.BindingError as exc:
+            raise ModelError(exc.code) from None
+        fallback_model = kimi_binding.MODEL if provider == 'kimi' and bound else entry['model']
+        model = os.environ.get(entry['model_env'], default_model or fallback_model)
+        configured = bound or bool(os.environ.get(entry['key_env'], '').strip())
         transport = 'https'
     elif provider == 'local':
         transport = os.environ.get('DEPARTMENT_LLM_TRANSPORT', 'docker')
@@ -117,11 +118,12 @@ def api_completion(request, provider):
     return _public_api_completion(request, provider, schema, public_input)
 
 
-def api_reference_completion(request):
-    """Kimi reference role receives public fields only, never other role reports."""
+def api_reference_completion(request, *, default_model=None):
+    """Send public fields only. A workflow default applies only to an unset model."""
     supplied = json.loads(request['messages'][1]['content'])
     public_input = {key: supplied[key] for key in ('kind', 'subject', 'question')}
-    return _public_api_completion(request, 'kimi', request['format'], public_input)
+    return _public_api_completion(request, 'kimi', request['format'], public_input,
+                                  default_model=default_model)
 
 
 def api_expert_completion(request, role, *, public_evidence_confirmed=False):
@@ -151,9 +153,33 @@ def api_expert_completion(request, role, *, public_evidence_confirmed=False):
     return _public_api_completion(request, 'kimi', request['format'], public)
 
 
-def _public_api_completion(request, provider, schema, public_input):
+def api_failure_code(response, provider):
+    """Translate only known status/type pairs. Never expose upstream text."""
+    status = response.status_code
+    if status == 429 and provider == 'kimi':
+        try:
+            raw = bytearray()
+            for chunk in response.iter_bytes(chunk_size=4096):
+                raw.extend(chunk)
+                if len(raw) > 8192:
+                    break
+            else:
+                error_type = json.loads(raw)['error']['type']
+                if error_type == 'exceeded_current_quota_error':
+                    return 'api_quota_exceeded'
+                if error_type == 'engine_overloaded_error':
+                    return 'api_service_busy'
+        except (ValueError, TypeError, KeyError, httpx.HTTPError, RecursionError):
+            pass
+    if status == 404 and provider == 'kimi':
+        return 'api_model_unavailable'
+    return {401: 'api_authentication_failed', 403: 'api_permission_denied',
+            402: 'api_quota_exceeded', 429: 'api_rate_limited'}.get(status, 'api_request_failed')
+
+
+def _public_api_completion(request, provider, schema, public_input, *, default_model=None):
     """One HTTPS call to an official host; no redirects, retries, files or tools."""
-    config = model_configuration(provider)
+    config = model_configuration(provider, default_model=default_model)
     if provider not in API_PROVIDERS or request['model'] != config['model']:
         raise ModelError('invalid_model_configuration')
     if not config['configured']:
@@ -170,7 +196,13 @@ def _public_api_completion(request, provider, schema, public_input):
     elif provider == 'kimi' and config['model'].startswith('kimi-k3'):
         body['reasoning_effort'] = 'low'
     entry = API_PROVIDERS[provider]
-    authorization = 'Bearer ' + os.environ[entry['key_env']]
+    try:
+        key = kimi_binding.resolved_key(provider)
+    except kimi_binding.BindingError as exc:
+        raise ModelError(exc.code) from None
+    if not key:
+        raise ModelError('api_key_missing')
+    authorization = 'Bearer ' + key
     started = time.monotonic()
     try:
         with httpx.Client(trust_env=False, follow_redirects=False,
@@ -178,9 +210,7 @@ def _public_api_completion(request, provider, schema, public_input):
             with client.stream('POST', entry['url'], json=body,
                                headers={'Authorization': authorization, 'Content-Type': 'application/json'}) as response:
                 if response.status_code != 200:
-                    code = {401: 'api_authentication_failed', 403: 'api_authentication_failed',
-                            402: 'api_quota_exceeded', 429: 'api_rate_limited'}.get(response.status_code, 'api_request_failed')
-                    raise ModelError(code)
+                    raise ModelError(api_failure_code(response, provider))
                 raw = bytearray()
                 for chunk in response.iter_bytes():
                     raw.extend(chunk)

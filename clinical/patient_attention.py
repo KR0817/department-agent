@@ -59,6 +59,41 @@ def _ambiguous(text):
     return bool(AMBIGUOUS.search(remaining) or re.search(r'\u8bef\u62a5|\u5df2\u6b63\u5e38', remaining))
 
 
+# Only explicit punctuation or a contrast after a comma opens a new clause.
+# Protect decimal points, and keep question marks visible to the caller.
+STATEMENT_END = re.compile(r'[\u3002\uff1b;\uff01!\n]+|[?\uff1f]+|(?<!\d)\.(?=\s|$)|[,\uff0c]\s*(?:\u4f46\u662f|\u4f46|\u7136\u800c|\u800c(?=\u672c\u6b21)|however\b)', re.I)
+CURRENT_REPORT = re.compile(r'^(?:\u60a3\u8005|\u75c5\u4eba|\u672c\u4eba)?(?:\u672c\u6b21|\u6b64\u6b21|\u4eca\u65e5|\u5f53\u65e5|\u672c\u9662|\u672c\u62a5\u544a)|^(?:today(?:\x27s)?|current|this)\s+(?:test|lab|report)', re.I)
+INHERITED_CONTEXT = re.compile(r'\u6bcd\u4eb2|\u7236\u4eb2|\u5bb6\u5c5e|\u4ed6\u4eba|\u5bb6\u65cf|\u60a3\u513f\u5bb6\u957f|\u5ba3\u6559|\u6559\u80b2|\u5982\u679c|\u5047\u8bbe|\u4e3e\u4f8b|\u793a\u4f8b|\u82e5|[\u201c\u201d\u2018\u2019"\u300c\u300d]|\b(?:family|mother|father|if|education|example)\b', re.I)
+
+
+SEPARATE_SYMPTOM = re.compile(r'(?:\u60a3\u8005|\u75c5\u4eba|\u672c\u4eba)?(?:\u65e0|\u5426\u8ba4|\u672a\u89c1)(?:\u660e\u663e)?(?:\u53d1\u70ed|\u5934\u75db|\u54b3\u55fd|\u80f8\u95f7|\u4e4f\u529b|\u53e3\u5e72)(?:\u75c7\u72b6)?')
+REPORT_CORRECTION = re.compile(r'\u66f4\u6b63|\u64a4\u56de|\u4f5c\u5e9f|\u8bef\u62a5|\u590d\u6838\u6b63\u5e38|\b(?:corrected|withdrawn|false alarm)\b', re.I)
+
+
+def _critical_statement(text):
+    """Return the exact statement supporting a report marker, preserving later qualifications."""
+    start = 0
+    for boundary in STATEMENT_END.finditer(text + '\n'):
+        statement = text[start:boundary.start()].strip()
+        clause_start = start
+        start = boundary.end()
+        if not CRITICAL.search(statement) or _ambiguous(statement) or boundary.group().startswith(('?', '\uff1f')):
+            continue
+        prefix = text[:clause_start]
+        suffix = text[start:]
+        if INHERITED_CONTEXT.search(statement) or REPORT_CORRECTION.search(statement + suffix):
+            continue
+        later = (part.strip() for part in STATEMENT_END.split(suffix))
+        if any(_ambiguous(part) and not SEPARATE_SYMPTOM.fullmatch(part) for part in later):
+            continue
+        earlier = (part.strip() for part in STATEMENT_END.split(prefix))
+        carries_modifier = any(_ambiguous(part) and not SEPARATE_SYMPTOM.fullmatch(part) for part in earlier)
+        if INHERITED_CONTEXT.search(prefix) or (carries_modifier and not CURRENT_REPORT.search(statement)):
+            continue
+        return statement
+    return None
+
+
 def _scope(evidence):
     """Read the matched CSV note or one explicitly identified ordinary-text item."""
     code, value, quote = (evidence[key] for key in ('code', 'value', 'quote'))
@@ -132,12 +167,13 @@ def evaluate_attention(visits, as_of):
     facts, dates = _flatten(visits, cutoff, limitations)
     items = []
 
-    def add(kind, level, title, summary, evidence, action=None):
+    def add(kind, level, title, summary, evidence, action=None, trigger_text=None):
         identity = [[fact['date'], fact['code'], fact['value'], _unit(fact['code'], fact['unit'])] for fact in evidence]
         identifier = hashlib.sha256(json.dumps([RULES_VERSION, kind, identity], sort_keys=True, ensure_ascii=True).encode()).hexdigest()[:24]
         if any(item['id'] == identifier for item in items):
             return
         items.append({'id': identifier, 'kind': kind, 'level': level, 'title': title, 'summary': summary,
+                      **({'trigger_text': trigger_text} if trigger_text else {}),
                       'action': action or '\u8bf7\u6838\u5bf9\u539f\u62a5\u544a\u53ca\u5f53\u65f6\u60c5\u51b5\uff0c\u7531\u533b\u751f\u590d\u6838\u3002', 'evidence': evidence})
 
     for fact in facts:
@@ -147,11 +183,12 @@ def evaluate_attention(visits, as_of):
                 limitations.add('\u90e8\u5206\u62a5\u544a\u6807\u8bb0\u65e0\u6cd5\u660e\u786e\u5f52\u5c5e\u672c\u9879\uff0c\u9700\u6838\u5bf9\u539f\u4ef6\u3002')
             continue
         if CRITICAL.search(text):
-            if _ambiguous(text):
+            statement = _critical_statement(text)
+            if not statement:
                 limitations.add('\u5371\u6025\u76f8\u5173\u539f\u6587\u542b\u5426\u5b9a\u3001\u7591\u95ee\u3001\u6761\u4ef6\u6216\u5386\u53f2\u8868\u8ff0\uff0c\u8d44\u6599\u5f85\u6838\u5bf9\u3002')
             else:
                 add('critical_report', 'red', '\u62a5\u544a\u5371\u6025\u63d0\u793a\uff0c\u5904\u7406\u72b6\u6001\u5f85\u6838\u5b9e',
-                    fact['date'] + '\u539f\u6587\u660e\u786e\u6807\u8bb0\u5371\u6025\u63d0\u793a\uff1b\u5904\u7406\u72b6\u6001\u672a\u77e5\uff0c\u4e0d\u4ee3\u8868\u5f53\u524d\u5371\u91cd\u3002', [fact])
+                    fact['date'] + '\u539f\u6587\u660e\u786e\u6807\u8bb0\u5371\u6025\u63d0\u793a\uff1b\u5904\u7406\u72b6\u6001\u672a\u77e5\uff0c\u4e0d\u4ee3\u8868\u5f53\u524d\u5371\u91cd\u3002', [fact], trigger_text=statement)
         number = _number(fact['value'])
         ranges = list(REFERENCE.finditer(text)) if fact['code'] in LABELS else []
         if number is not None and len(ranges) == 1:
@@ -228,5 +265,5 @@ def evaluate_attention(visits, as_of):
     if dates:
         limitations.add('\u5224\u5b9a\u4ec5\u57fa\u4e8e\u5df2\u5f52\u6863\u8bb0\u5f55\uff0c\u6700\u65b0\u8d44\u6599\u65e5\u671f\u4e3a' + dates[-1] + '\uff1b\u4e0d\u8868\u793a\u5f53\u524d\u72b6\u6001\u3002')
     items.sort(key=lambda item: (-LEVELS[item['level']], item['kind'], item['id']))
-    return {'rules_version': RULES_VERSION, 'as_of': cutoff.isoformat(),
+    return {'rules_version': RULES_VERSION, 'critical_scope_version': 2, 'as_of': cutoff.isoformat(),
             'level': items[0]['level'] if items else 'gray', 'items': items, 'limitations': sorted(limitations)}

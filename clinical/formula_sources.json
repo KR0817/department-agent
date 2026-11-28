@@ -1,0 +1,50 @@
+{
+  "checked_on": "2026-11-17",
+  "formulas": [
+    {
+      "name": "四君子汤",
+      "aliases": ["四君子湯", "Si Jun Zi Tang", "Four Gentlemen Decoction"],
+      "editions": [
+        {
+          "id": "hkbu-f00067-main",
+          "work": "太平惠民和剂局方",
+          "publisher": "香港浸会大学中药方剂图像数据库",
+          "locator": "F00067 · 四君子汤 · 组成",
+          "ingredients": ["人参（去芦）", "白术", "茯苓（去皮）", "炙甘草"],
+          "url": "https://sys01.lib.hkbu.edu.hk/cmed/cmfid/detail.php?id=F00067&lang=chs"
+        },
+        {
+          "id": "mohw-006",
+          "work": "医方集解",
+          "publisher": "台湾卫生福利部中医药司",
+          "locator": "基准方 006 · 四君子汤 · 处方",
+          "ingredients": ["人参", "茯苓", "炙甘草", "白术", "生姜", "大枣"],
+          "url": "https://dep.mohw.gov.tw/docmap/fp-866-5529-108.html"
+        }
+      ]
+    },
+    {
+      "name": "六君子汤",
+      "aliases": ["六君子湯", "Liu Jun Zi Tang", "Six Gentlemen Decoction"],
+      "editions": [
+        {
+          "id": "hkbu-f00067-associated-2",
+          "work": "医学正传",
+          "publisher": "香港浸会大学中药方剂图像数据库",
+          "locator": "F00067 · 四君子汤 · 附方第 2 项",
+          "ingredients": ["人参", "白术", "茯苓", "炙甘草", "陈皮", "半夏"],
+          "note": "条目标作四君子汤加陈皮、半夏，另载煎时加生姜、大枣。",
+          "url": "https://sys01.lib.hkbu.edu.hk/cmed/cmfid/detail.php?id=F00067&lang=chs"
+        },
+        {
+          "id": "mohw-009",
+          "work": "太平惠民和剂局方",
+          "publisher": "台湾卫生福利部中医药司",
+          "locator": "基准方 009 · 六君子汤（丸） · 处方",
+          "ingredients": ["人参", "白术", "茯苓", "半夏（制半夏）", "炙甘草", "陈皮", "生姜", "大枣"],
+          "url": "https://dep.mohw.gov.tw/docmap/fp-866-5532-108.html"
+        }
+      ]
+    }
+  ]
+}

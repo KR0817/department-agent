@@ -33,9 +33,16 @@ async function capture(page, name) {
 async function uploadSynthetic(page) {
   const status = await (await page.request.get(base + '/api/status')).json();
   check('synthetic-runtime-only', status.mode === 'synthetic-demo');
-  const raw = fs.readFileSync(path.join(root, 'clinical/fixtures/lab.csv'));
-  check('marked-fixture-only', raw.toString('utf8').startsWith('# SJD-SYNTHETIC'));
-  const row = raw.toString('utf8').split(/\r?\n/)[2].split(',');
+  const fixture = fs.readFileSync(path.join(root, 'clinical/fixtures/lab.csv'), 'utf8');
+  check('marked-fixture-only', fixture.startsWith('# SJD-SYNTHETIC'));
+  const lines = fixture.trimEnd().split(/\r?\n/);
+  // Uploads deduplicate by content. Each viewport needs its own review decisions.
+  const rows = lines.slice(2).map(line => line.split(','));
+  const syntheticId = 'SIM-UI-' + Date.now();
+  for (const values of rows) values[0] = syntheticId;
+  const row = rows[0];
+  rows.at(-1)[2] = '2026-10-03';
+  const raw = Buffer.from([...lines.slice(0, 2), ...rows.map(values => values.join(','))].join('\n') + '\n');
   const registration = await page.request.post(base + '/api/patient-registry', { headers: { Origin: base }, data: { patient_id: row[0], name: row[1] } });
   check('synthetic-registration', registration.ok());
   const name = 'ui-synthetic-' + Date.now() + '.csv';
@@ -51,6 +58,68 @@ async function uploadSynthetic(page) {
     await new Promise(resolve => setTimeout(resolve, 200));
   }
   throw new Error('Synthetic review timeout');
+}
+
+async function checkReviewNavigator(page, size, job) {
+  const nav = page.locator('#review_field_nav'), filter = page.locator('#review_field_filter');
+  const picker = page.locator('#review_field_picker'), jump = page.locator('#review_field_jump');
+  const cards = page.locator('.field-card'), steps = page.locator('.review-field-steps button');
+  const jobUrl = base + '/api/jobs/' + job.id;
+  const initial = await (await page.request.get(jobUrl)).json();
+  const writes = [];
+  const track = request => {
+    if (request.url().startsWith(jobUrl) && request.method() !== 'GET') writes.push(request.url());
+  };
+  page.on('request', track);
+  await filter.selectOption('undecided');
+  check(size + '-undecided-crosses-dates', (await picker.locator('option').count()) === 3 &&
+    new Set((await picker.locator('option').allTextContents()).map(text => text.split(' ')[0])).size === 2);
+  await jump.focus();
+  await page.keyboard.press('Enter');
+  check(size + '-jump-focuses-first-card', await cards.first().evaluate(card => card === document.activeElement));
+  check(size + '-first-has-no-previous', await steps.first().isDisabled());
+  await page.keyboard.press('ArrowRight');
+  check(size + '-arrow-focuses-second-card', await cards.nth(1).evaluate(card => card === document.activeElement));
+  await steps.nth(1).click();
+  check(size + '-last-has-no-next', await steps.nth(1).isDisabled());
+  await steps.last().click();
+  check(size + '-return-focuses-picker', await picker.evaluate(input => input === document.activeElement));
+  await filter.selectOption('defer');
+  check(size + '-empty-scope-disables-navigation', await picker.isDisabled() && await jump.isDisabled() &&
+    (await nav.getByRole('status').textContent()).length > 0);
+  await filter.selectOption('draft');
+  check(size + '-draft-scope-finds-local-edit', await picker.locator('option').count() === 1);
+  await jump.click();
+  const draft = cards.first();
+  const value = draft.locator('.edit-fields input').first();
+  await value.fill('21.0');
+  await value.press('ArrowRight');
+  check(size + '-typing-arrows-stay-in-editor', await value.evaluate(input => document.activeElement === input));
+  await filter.selectOption('all');
+  check(size + '-filters-preserve-draft', await value.inputValue() === '21.0' && await page.locator('#archive_button').isDisabled());
+  const unchanged = await (await page.request.get(jobUrl)).json();
+  check(size + '-navigation-has-no-writes', writes.length === 0 && initial.review_revision === unchanged.review_revision &&
+    unchanged.fields.every(field => !field.decision));
+  await draft.locator('[data-action="defer"]').click();
+  await draft.locator('.form-label textarea:visible').fill('Synthetic review follow-up');
+  await draft.locator('button[type="submit"]').click();
+  await draft.locator('.saved-decision').waitFor();
+  await filter.selectOption('defer');
+  check(size + '-saved-deferred-field-in-scope', await picker.locator('option').count() === 1);
+  check(size + '-one-explicit-save', writes.length === 1 && writes[0] === jobUrl + '/review');
+  await jump.click();
+  await draft.locator('.field-source-action').click();
+  await page.locator('.source-dialog .source-document-text mark').first().waitFor();
+  check(size + '-matched-source-on-selected-field', await page.locator('.source-field-button[aria-pressed="true"]').getAttribute('data-field-id') === await picker.inputValue());
+  await page.keyboard.press('Escape');
+  await filter.selectOption('draft');
+  check(size + '-saved-edit-clears-draft-scope', await jump.isDisabled());
+  await filter.selectOption('undecided');
+  check(size + '-saved-field-leaves-undecided-scope', await picker.locator('option').count() === 2);
+  await nav.scrollIntoViewIfNeeded();
+  check(size + '-navigator-no-outer-overflow', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.screenshot({ path: path.join(output, size + '-review-field-locator.png') });
+  page.off('request', track);
 }
 
 (async () => {
@@ -88,6 +157,11 @@ async function uploadSynthetic(page) {
       check(size + '-original-import-reachable', await frame.locator('#intake-file').isVisible());
       await frame.locator('#workspace-tab-cases').click();
       check(size + '-original-cases-reachable', await frame.locator('#show-exact-rx').isVisible());
+      await frame.locator('#show-teaching').click();
+      const caseWorkspace = frame.frameLocator('#cases-frame');
+      await caseWorkspace.locator('#step-2').click();
+      await caseWorkspace.locator('#cohort-heading').waitFor();
+      check(size + '-embedded-cohort-reachable', await caseWorkspace.locator('#cohort-counts tr').count() === 5);
       await frame.evaluate(() => { document.body.dataset.uiRetention = 'preserved'; });
       await navigate(page, 'knowledge');
       await navigate(page, 'analysis');
@@ -166,6 +240,7 @@ async function uploadSynthetic(page) {
         check(size + '-source-focus-return', await expectedOpener.evaluate(node => document.activeElement === node));
         await page.locator('.decision-button[data-action="modify"]').first().click();
         check(size + '-unsaved-change-blocks-archive', await page.locator('#archive_button').isDisabled());
+        await checkReviewNavigator(page, size, job);
       }
       await page.close();
     }

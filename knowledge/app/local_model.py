@@ -214,7 +214,7 @@ def run(endpoint, model, output_dir, limit=None, timeout=120, *, suite="regressi
                               "stop_after_failures": stop_after_failures, "alignment": alignment},
                  "prompt_sha256": hashlib.sha256(sample_request["messages"][0]["content"].encode()).hexdigest(),
                  "adapter_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-                 "implementation_sha256": {name: hashlib.sha256((ROOT / "app" / name).read_bytes()).hexdigest() for name in ("local_model.py", "verifier.py", "benchmark.py", "core.py", "alignment.py", "span_review.py", "answer_audit.py")},
+                 "implementation_sha256": {name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest() for name in ("local_model.py", "verifier.py", "benchmark.py", "core.py", "alignment.py", "span_review.py", "answer_audit.py")},
                  "clinical_release": False,
                  "limits": ["Observed HTTP execution is not runtime attestation.",
                             "Development labels are provisional, not clinical gold."]}

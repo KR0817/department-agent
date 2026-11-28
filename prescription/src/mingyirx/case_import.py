@@ -21,6 +21,7 @@ import re
 import unicodedata
 
 from .inheritance import InheritanceError, derive_pairs, validate_bundle
+from .comparison_scope import calculation_scope
 
 
 SCHEMA_VERSION = "mingyirx-case-import-v1"
@@ -506,4 +507,5 @@ def prepare_import(records: object, *, synthetic: bool = False) -> dict:
     counts.update(eligible_pairs=validation["counts"]["eligible_pairs"], unresolved_pairs=validation["counts"]["unresolved_pairs"])
     warnings.extend({"code": warning["code"], "record": 0, "field": "bundle"} for warning in validation["warnings"])
     return {"gate": "PASS_WITH_WARNINGS" if warnings else "PASS", "errors": [], "warnings": warnings,
-            "bundle": bundle, "pairs": pairs, "counts": counts}
+            "bundle": bundle, "pairs": pairs, "counts": counts,
+            "calculation_scope": calculation_scope(bundle, pairs, validation["content_sha256"])}

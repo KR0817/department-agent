@@ -131,7 +131,7 @@ def replay(run_dir, output_dir):
         "execution_copy_meaning": "Original execution bytes; not a new execution of aligned results.",
         "settings": execution["settings"], "suite": execution["suite"], "model": model,
         "alignment_implementation_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-        "verifier_sha256_used": hashlib.sha256((ROOT / "app/verifier.py").read_bytes()).hexdigest(),
+        "verifier_sha256_used": hashlib.sha256(Path(__file__).with_name("verifier.py").read_bytes()).hexdigest(),
         "allowed_punctuation_codepoints": ["U+FF0C", "U+3002", "U+FF1B"],
         "whitespace_gap_restoration": True, "records": [],
         "limits": ["Post-observation development replay is not an independent model experiment.",

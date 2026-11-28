@@ -86,6 +86,15 @@ def locate(mapping, quote):
         normalized = _compact(page['text'])
         if needle not in normalized:
             continue
+        # DOM string slices count UTF-16 code units. Retain the interior spaces
+        # and line breaks when mapping a compact match back to the original.
+        spans = []
+        utf16 = 0
+        for char in page['text']:
+            next_utf16 = utf16 + (2 if ord(char) > 0xffff else 1)
+            if not char.isspace():
+                spans.append((utf16, next_utf16))
+            utf16 = next_utf16
         # A repeated excerpt must expose every matching occurrence, not choose the first.
         starts = [m.start() for m in re.finditer(re.escape(needle), normalized)]
         for start in starts:
@@ -95,17 +104,21 @@ def locate(mapping, quote):
                 if offset < start + len(needle) and end > start:
                     boxes.append(line['bbox'])
                 offset = end
-            matches.append({'page': page['page'], 'occurrence': start, 'boxes': boxes})
+            matches.append({'page': page['page'], 'occurrence': start, 'boxes': boxes,
+                            'text_start_utf16': spans[start][0],
+                            'text_end_utf16': spans[start + len(needle) - 1][1]})
     return matches
 
 
-def page_image(path, suffix, number):
+def page_image(content, suffix, number, *, temp_root=None):
     if suffix in ('.png', '.jpg', '.jpeg') and number == 1:
-        return path.read_bytes(), 'image/png' if suffix == '.png' else 'image/jpeg'
+        return content, 'image/png' if suffix == '.png' else 'image/jpeg'
     if suffix == '.pdf':
-        reader = PdfReader(path)
+        reader = PdfReader(io.BytesIO(content))
         if reader.is_encrypted or not 1 <= number <= len(reader.pages) <= 12:
             raise ValueError('Source page is invalid')
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(dir=temp_root, prefix='source-page-') as directory:
+            path = pathlib.Path(directory) / 'original.pdf'
+            path.write_bytes(content)
             return _pdf_image(path, number, directory).read_bytes(), 'image/png'
     raise ValueError('Source page is unavailable')

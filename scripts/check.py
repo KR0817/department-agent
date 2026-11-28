@@ -9,14 +9,18 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
-    subprocess.run([sys.executable, str(ROOT / 'scripts/start.py'), '--prepare-only'], cwd=ROOT, check=True)
+    prepared = subprocess.check_output([sys.executable, str(ROOT / 'scripts/start.py'), '--prepare-only'],
+                                       cwd=ROOT, text=True, encoding='utf-8')
+    site = str(ROOT / json.loads(prepared)['site'])
     suites = [('clinical', ROOT / 'clinical', ROOT / 'clinical'),
               ('knowledge', ROOT / 'knowledge', ROOT / 'knowledge/tests'),
               ('prescription', ROOT / 'prescription', ROOT / 'prescription/tests'),
               ('release', ROOT, ROOT / 'tests')]
     for name, directory, tests in suites:
         env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONUTF8': '1',
-               'DEPARTMENT_KNOWLEDGE_MODE': 'synthetic-demo'}
+               'DEPARTMENT_KNOWLEDGE_MODE': 'synthetic-demo',
+               'DEPARTMENT_MINGYIRX_ROOT': str(ROOT / 'prescription'),
+               'DEPARTMENT_MINGYIRX_SITE': site, 'DEPARTMENT_GENERATED_DEMO_SITE': site}
         env['PYTHONPATH'] = os.pathsep.join([str(ROOT / 'prescription/src'), str(directory)])
         print(json.dumps({'suite': name, 'status': 'running'}), flush=True)
         subprocess.run([sys.executable, '-B', '-m', 'unittest', 'discover', '-s', str(tests),

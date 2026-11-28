@@ -111,3 +111,226 @@ The public demonstration must use independently generated fixtures and relative 
 - The user explicitly requested updating Git with the latest completed version, creating an introduction document and listing local directories. This authorizes publishing the curated source update to the existing repository with a v0.3.0 tag. Preserve all earlier commits and private source/runtime boundaries.
 - Version 0.3.0 includes the React intake, LangGraph workflows, herb/formula providers and three expert modes. Align package/lock metadata and the UI source offer. Public English product documentation is in docs/Project-Overview.md and release scope/checks are in docs/Release-v0.3.0.md.
 - Chinese Word/Markdown introduction, local directory map and source inventory belong in ignored outputs/v0.3.0. They may name this machine's paths and must stay out of Git. The original corpus, live configuration, runtime stores and private backups remain separate. No global memory update is included.
+
+## Evidence, scan review and prescription comparisons - 2026-11-09
+
+- Use the packaged knowledge engine with a separate full-text data root when the local library is maintained in an independent project. Verify the engine and index fingerprints at the workbench. Reviewed alias matching must keep the entity kind and preparation and use the spelling present in the original passage.
+- All-Kimi public evidence is bound to a registered index and exact source/passage contents. Select eligible evidence before ranking. Include failed roles and disagreement when comparing human reviews. Keep judgments of literature support separate from model-only knowledge and synthesis fidelity.
+- Keep the Tesseract default after the generated-page comparison; text recognition and accurate source-region overlays are separate acceptance criteria. New synthetic MingYiRx site builds use versioned assets with preserved account scope. Keep visit-pair exclusions and per-herb dose comparability denominators separate.
+- The question bank and generated OCR cases are development materials. Independent clinician adjudication and target-domain validation remain separate from software regression results. Local run evidence belongs under ignored work and outputs directories.
+- The maintainer selected Kimi 3.1 as the sole provider for future live language-model tests. Exercise expert collaboration in all-Kimi mode and record authentication or service failures directly. Offline retrieval, UI, OCR and mocked provider tests run independently of live inference.
+
+## Workbench reliability update - 2026-11-17
+
+- Clinical alert details expose the supporting statement separately from source evidence, preserving the identity of existing human reviews. The critical-scope rule has its own revision.
+- Expert retrieval considers eight eligible passages locally and retains up to three distinct complete passages in 2,600 characters. Medical relevance requires independent judgments.
+- Expert history is local to the account and data directory. Preserve received reports and uncertain deliveries across process interruption. Opening history never replays a model request. The retention window is 24 hours and up to 16 jobs per account.
+- Keep formula editions traceable to a named source and location. The prescription comparison uses subject-level cohorts from the same snapshot, with complementary small-cell suppression for private aggregate exports.
+
+## Clinical review, literature exchange and prescription coverage - 2026-11-17
+
+- Use the authenticated catalog as the bibliographic authority for RIS downloads. A passage is a locator within a publication and does not count as another reference. Keep local paths, excerpts, questions and model output out of the download.
+- Match pasted DOI resolver and PubMed article links against the corresponding local catalog identifier. Preserve the disease filter and require explicit source selection. Ordinary title and bare-ID searches retain partial matching.
+- Page the complete filtered literature catalog locally in its original order. Turning a page preserves the question and selected source, including its RIS export. Changing the query or disease returns to the first page. Opening a source from the assistant starts on the page containing that source.
+- The assistant's public inventory shares the knowledge catalog's page controls and article-link matcher. Apply the assistant's category filter to identifier matches. Keep its search and page in session memory across a Q&A handoff. Browsing leaves the draft revision and source selection untouched. The original-text locator and eligibility for Q&A remain properties of the individual record.
+- Assistant result cards display the valid PMID and DOI from that inventory row using the RIS exporter's normalization. A matching title or the availability of a local reader does not supply a missing identifier.
+- The assistant shows the same page number and range above and below a long result list. Turning a page from the bottom moves keyboard focus to the first title on the destination page.
+- For sources outside Q&A retrieval, interpret reading coverage from the access field and show a local reader only for a registered page or section locator. A readable full text and an abstract-only entry have distinct descriptions.
+- In Knowledge Q&A, read-only publications retain their local reader and RIS export independently of the current question scope. Require explicit retrieval eligibility to select a single source. If a handoff names a missing or ineligible record, require the operator to choose a replacement or explicitly select all searchable full texts.
+- Clinical review navigation is read-only. Its filters use existing saved decisions and local draft state for one task. Only an explicit save can submit a field decision.
+- A field save acknowledges the submitted draft. Keep later edits local until the reviewer saves again with the returned review revision. An archived correction stays read-only while its request is pending, including when the reviewer reopens the task.
+- Preserve local drafts as read-only when publication freezes editing. Discard is per field and local to the viewing session. Require fresh confirmation before resuming the existing plan. A correction draft stays bound to the archived observation and revision on which it began.
+- A patient-care draft retains the starting revision and editable values for its specific patient, scope, record kind and identity. Compare changes before bringing a draft onto a later revision. Preserve independent changes, resolve overlapping fields explicitly and keep each symptom score with its missing reason. Only the separate save appends a version.
+- Follow-up Outbox drafts are in-memory, per item and per signed-in session. Save against the draft's original revision, keep its amendment reason local until submission, and preserve unrelated cards on readback. A completed visit makes a retained proposal read-only. The POST receipt establishes a committed edit even if the subsequent queue refresh fails.
+- Follow-up sources come from the obligation's stored upload IDs. Keep the primary first and retain each distinct link even if a filename is unavailable. Queue and patient views open the selected job through the existing original-review path. Filename changes can arrive without a follow-up revision.
+- The Outbox's read-only `index_date` identifies the originating eligible visit. Read it from the obligation. The planned date, upload time and latest source filename can change independently. Legacy responses without a valid date display an explicit missing value.
+- Before a manual pending-send save, read the exact linked clinical Task outside the SQLite write lock and recheck the local revision inside the write transaction. A local cancellation can be reversed while the supported Task is active. Reject a closed or unverifiable Task before changing the queue or audit. Refresh explicitly after a task-status rejection so the in-progress draft remains visible.
+- For follow-up completion, resolve the publisher's reviewed-visit output to the exact finished Encounter. Check the Task's patient, index visit and inclusive calendar window. Cache Encounter reads only for the current list operation. When current evidence fails, retain prior completion audits, mark them unverified and keep new arrangements open.
+- Completing a follow-up preserves the original Task output list, including order and metadata. Match a reviewed visit by both its purpose and its Encounter reference. After a stale-version conflict, explicit retry reads the winning resource before appending the missing reference.
+- Before publishing fields or follow-up Tasks, validate every conditionally returned Encounter in the frozen plan against its local ID, finished status, reviewed patient, system-qualified event key and local visit day. A retry retains any previously checkpointed Encounter ID. A mismatch pauses the plan for source correction and explicit retry.
+- A follow-up Task belongs to the business patient and index day verified from its namespaced identifier, actual Patient resource and finished index Encounter. Check this when reusing a Task, accepting a conditional-create result or completing an older plan. Compare the same binding before queue admission, clinical sync, patient projection or replay of an unlinked saved receipt. Preserve distinct same-day visits and their shared obligation. Cache linked resource reads only within the current task list.
+- A historical card with a confirmed wrong Task link can be repaired after previewing one uniquely verified, unclaimed replacement. Recheck the old link, target version, patient/day and local revision before changing the pointer and clinical window. One local transaction records the actor, reason and both IDs. Preserve the card's plan date, status, source uploads, existing published receipts and every FHIR resource. Replaying a historical source after correction must retain the corrected local link.
+- The clinical processing queue uses exclusive job-ID cursors with descending creation time and ID ordering. Undated rows sort last. Each page contains up to 100 summaries. Poll the displayed page and preserve the active review and unsaved inputs when navigating. The default jobs API remains an array of the latest 100 summaries.
+- The jobs API filters by exact lifecycle state before pagination. Resolve a cursor from its job even if the job changes state. Offer the state selector only when authenticated status advertises supported states. A failed change restores the last successful page and state.
+- Filename searches use a same-origin, authenticated read-only POST body, keeping potentially identifying filenames out of request URLs. Match literal substrings of stored filenames within the active state before pagination. Keep typed input separate from the applied search during polling and retries.
+- A complete hyphenated UUID searches for one clinical task within the current state. The explicit filename and ID options resolve UUID-shaped filenames and older opaque IDs. The server advertises ID support separately so older filename-only deployments retain their original search.
+- Identify uploads by their stored creation time and full task ID in the queue and review. Offset-bearing timestamps use browser local time. Keep partial or undated timestamps explicit. The queue ID toggle is session-only, and a corrected upload time can refresh independently of a clinical review draft.
+- For conflicting deterministic CSV measurements, identify the registered field and the original file lines of the first accepted record and first conflicting record. Count headers, comments and blanks. Keep identity, source text, values and units out of the diagnostic. Matching duplicates preserve the existing merged candidate and its original quote.
+- Resolve CSV conflict links against the current task's decoded source using the parser's physical line numbering. Mark the two rows inside the existing source panel, preserve all separators, and return keyboard focus to the chosen diagnostic button.
+- On dates with multiple encounters, use the same date, source event and field label for the review picker and its focused card. Neutral event numbers distinguish unmapped IDs within a displayed date; the source ID in group details remains authoritative.
+- Documentation coverage uses prescription visits. Symptom severity is applicable to visits with coded symptoms, with complete severity required for every symptom on the visit. Private aggregates use distinct patient support on each side. Only synthetic snapshots expose links to specific missing visits.
+- The documentation coverage export contains aggregate rows and snapshot provenance. Explicitly distinguish zero applicable visits and suppressed cells. Suppress severity alongside suppressed symptoms because its applicable visits equal the symptom numerator. Browser downloads are for synthetic teaching snapshots; clinical aggregate exports use the verified frozen-package CLI and the private-output guard.
+- Keep synthetic rehearsal input and the last explicitly saved attempt per case and visit, in page memory. Reopening a visit restores its own reveal and export. A refresh ends this session, and clinical bundles remain read-only.
+
+## Recurring optimization - 2026-11-18
+
+- The recurring maintenance cycle runs every 30 minutes.
+- Each run checks the previous result and ongoing work, selects a useful bounded improvement from verified upstream code, implements it, and verifies the normal entry point. Continue incomplete work before starting another change.
+- Keep per-run progress and verification evidence under ignored `outputs/continuous-optimization/` and `work/`. Carry the Kimi-only live inference constraint into every run.
+- A saved expert JSON download uses the selected account-scoped detail response as displayed, including incomplete deliveries. Current-answer review files separately include the operator's review. Keep the two export contracts and their filenames distinct.
+- Saved expert role cards read delivery state, sanitized failure reason and numeric timings from the stored checkpoint. A timeout can coexist with unconfirmed delivery. Preserve missing fields in older records and share the failure labels with the live result.
+- Reopening an expert receipt rechecks its original bytes, archived passage bindings and current all-Kimi passage permission. A conflict leaves the owner's four-field list summary available. Download uses the last successfully opened detail. Exercise these behaviors through the authenticated route with an on-disk synthetic source and permission file.
+- Resolve saved synthesis and pharmacy references against unique claim IDs in the selected expert receipt. Preserve each list's order and each claim's recorded basis. An unresolved ID stays visible without a jump. Claim navigation uses the opened detail and keeps the Knowledge route and JSON snapshot intact.
+- Offer a manual recheck on the current expert-history detail's `historical_source_changed` conflict. Each activation makes one authenticated GET for that record. Reuse the history selection guard to discard detached actions and obsolete results.
+- Refresh running expert history by its existing account-scoped detail GET. Derive the selected list status, visible role receipts and download from the same successful checkpoint. Bind the status to the selected job even when two rows share a subject and timestamp.
+
+## Assistant homepage - 2026-11-20
+
+- Lead the assistant home with a visible, Codex-style task composer, followed by the four one-click task choices. Enter sends a task, Shift+Enter adds a line, and IME candidate confirmation keeps editing. Keep secondary workspace links in a disclosure. Explicit draft saving and clinical review remain separate actions.
+- The consultation composer uses a single plus button for files and accepts image drops. In the desktop workbench, submitting a folder path lists eligible local records. Show relative paths for nested files, keep folder paths out of task drafts, and recognize only the chosen record. Enable this on a personal loopback instance with `--local-directory-intake`.
+- Department Knowledge Q&A searches the connected local knowledge base first.
+  A genuine miss on an explicitly submitted public medical question may use
+  Kimi 3.1. Label its answer separately and send only the current question.
+  An unavailable index or failed source check must surface as an error.
+
+- Outpatient intake recognizes a single TXT or image visit locally. Link a
+  reviewed note to the registered follow-up patient by identifier and retain
+  the uploaded bytes. Name-only matches require explicit selection. Missing
+  chart sections stay empty until reviewed. A saved note and completion of a
+  scheduled follow-up have separate clinical meanings.
+- Selecting an outpatient TXT or image starts local recognition directly. Use
+  unmarked invented examples in the public demo. Keep the separate bulk-import
+  fixture checks and explicit patient confirmation before filing a visit.
+
+## Sjögren knowledge and Kimi credential recovery - 2026-11-21
+
+- Match concise diagnostic questions in both the home composer and the local
+  knowledge service. Keep the question when the composer enters Q&A. The
+  source-backed Sjögren topics cover 11 clinical questions with links to the
+  2016 ACR/EULAR criteria, the 2020 Chinese clinical recommendations and the
+  2024 BSR guideline. Keep diagnostic judgment distinct from classification.
+- After a provider authentication error, the masked launcher can validate a
+  replacement credential against the selected provider. The key entered in
+  this launcher is scoped to its process and descendants. Local knowledge
+  answers remain available while the provider configuration is repaired.
+
+## Direct answers from the composer - 2026-11-21
+
+- One explicit send from the home composer routes and answers a public
+  medical question. The knowledge page defaults to the same local-first ask
+  operation in full-text mode. A selected publication still opens the scoped
+  literature reader. Keep original wording, label the answer source and
+  discard replies after edits or navigation.
+- Interpret conversational prefaces and standalone clinical topics locally.
+  Keep disease comparisons, age groups, negation and clinical outcomes when
+  matching a reviewed answer. For public questions beyond the available
+  evidence, send only the current question to Kimi. Records, attachments
+  and case-specific details remain local.
+
+## Sjögren treatment and Windows Kimi binding - 2026-11-21
+
+- The local service now answers general Sjögren treatment, fatigue/pain and
+  systemic management questions with guideline sections. The BSR citation
+  opens a department-library page when both the DOI and an eligible verified
+  excerpt match. The question index follows changes to the bundled content.
+- For Windows workstations, prefer a verified binding in the current user's
+  Windows Credential Manager on this device. The local administrator can
+  manage independent Kimi and DeepSeek bindings in the API key settings on the
+  assistant home or knowledge page. Each opens a native, paste-enabled window
+  under the selected provider's name. First setup validates model access
+  before saving a binding. On restart, the workbench can use the saved
+  binding for eligible public fallback requests.
+
+## Consultation model choices - 2026-11-26
+
+- In herb and formula consultations, the single-model and expert workflows
+  retain their own model selection. Changing the workflow or model requires
+  fresh confirmation of the public question and, for all-Kimi collaboration,
+  the selected public evidence before a request can be dispatched.
+
+## Outbox task link history - 2026-11-26
+
+- A follow-up card can show its committed task-link corrections even after
+  completion or when the clinical service is offline. The record uses the
+  actor and timestamp captured at the time of correction. The queue response
+  advertises the history capability so older servers retain usable controls.
+
+## Guideline sections in department answers - 2026-11-26
+
+- When several recommendations from the same publication support one answer,
+  identify each by section in the collapsed source list. Separate oral symptom
+  relief and dental prevention so each opens its own verified guideline page.
+- A combined eye and mouth care summary shares the three source sections
+  used by the individual answers. Match disease-specific routine-care questions
+  as a whole, preserving diagnostic intent and symptom or medication qualifiers.
+- A joint diagnosis and general treatment answer must cover both requested
+  topics and identify the corresponding guideline sections. In the Sjögren
+  entry, distinguish the clinical assessment from research classification.
+  Keep additional clinical qualifiers intact for the existing fallback route.
+- A question about further investigation after a negative anti-SSA/Ro result
+  has a separate answer from general antibody interpretation. Keep the named
+  disease, test and negative result together. Source the objective testing
+  and classification explanation to ACR/EULAR Table 3 and the conditional
+  clinical biopsy recommendation to BSR question 3a.
+- Keep the public routing examples and their independently reviewed answer
+  anchors and publication/section pairs in the versioned routing case file.
+  An unmatched control on a request with model permission disabled must
+  report the explicit public-topic permission reason. Other guard responses
+  and service errors are separate outcomes. These cases measure routing of
+  the selected questions; clinical accuracy requires review of the sources.
+- Use the same eye-test answer for named Schirmer/staining comparisons and
+  ocular classification scoring. Attribute the measurement and staining
+  method to SICCA and the per-item thresholds to the final ACR/EULAR table.
+  A local method reader requires the matching publication and passage.
+- The shared answer card resolves public section targets using both the
+  canonical publication URL and the reviewed citation label. The SICCA eye
+  examination points to S4 and the ACR/EULAR ocular items to T3. Keep the
+  canonical URL available to API consumers. Check the actual article HTML
+  before adding a target or changing its label.
+- The local ACR/EULAR Table 3 copy has three sections. The scoring and methods
+  section holds the two ocular rows and the scoring-method footnote. Bind the
+  eye-test citation by DOI and the complete normalized Schirmer row. The
+  inclusion and exclusion/medication text has separate reader addresses.
+- The Table 3 reader links those three sections using the complete bundle's
+  ordered chunk IDs as relative URLs. This keeps section navigation inside
+  the current workbench or standalone reader and its existing access checks.
+- On full-text engine initialization, include the Table 3 reader module
+  from the selected code root in the engine fingerprint. External engines
+  that predate that module retain their five-file digest. Code and index
+  digests have separate meanings in the knowledge connection details.
+
+## Follow-up patient record navigation - 2026-11-26
+
+- A filing receipt points to the confirmed outpatient note within its patient
+  record. Timeline selections use the same address. Plain patient links open
+  the newest visit. Resolve targeted notes against that patient's returned
+  records before presenting their reviewed fields and original attachment.
+- Use the same original-download control in an intake preview and the
+  archived visit. Retry reads the same source on explicit activation. Release
+  the file to the browser only while the originating view is still active.
+- A download and a filing confirmation verify the stored original against its
+  upload SHA-256. A replay verifies the original behind the returned note ID.
+  A source-integrity error leaves the patient's existing reviewed fields
+  readable and allows an explicit retry after the original has been restored.
+- Administrator exports verify the outpatient bytes and the note-to-preview
+  and preview-to-source links on the actual SQLite copy before publishing it.
+  Offline synthetic recovery applies the same checks to v1 snapshots while
+  retaining support for snapshots from before outpatient records existed.
+
+## Administrator export downloads - 2026-11-26
+
+- The workbench checks the authenticated status response for prepared export
+  support independently of the clinical overview. Keep direct downloads for
+  older servers. For supporting servers, attach preparation feedback to the
+  selected format and use the browser to download the already verified file.
+  The short-lived handle belongs to the administrator's issuing session.
+  Navigating away or signing out ends the page's permission to start a download.
+- Build the ZIP manifest from the finished members. Reopen the staged ZIP
+  before reading them so nested source names use their serialized form on
+  Windows. Compare each archived original with the upload digest recorded
+  in the SQLite snapshot before publishing the directory or auditing success.
+
+## Clinical review originals - 2026-11-26
+
+- The review queue stores originals on disk and records their upload digest
+  in jobs.sha. For a download, hash the exact bytes returned to the clinician.
+  Deliver whole and partial responses from that same bounded snapshot.
+- The detail view and the source comparison dialog check the download against
+  the job digest before saving it, including on older backends. Keep the
+  clinician's draft when the original is missing or differs. A retry belongs
+  to the same active view and session.
+- Recheck the stored original before every source-map or page-image response,
+  including cache hits. Derive locations and images from those verified
+  bytes. The client matches the map and page responses to the job digest,
+  discards stale selections and returns to the same field and page on retry.
+  Label previews from older servers and retain their verified-download action.

@@ -10,12 +10,25 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from starlette.concurrency import run_in_threadpool
 
 from department import full_workspace, invoke, payload
+from department_qa_kimi import knowledge_request
 
 router = APIRouter(prefix='/api/department/assistant')
 TASKS = ('auto', 'intake', 'knowledge', 'cases', 'prescriptions')
 FIELDS = ('symptoms', 'tongue', 'pulse', 'syndrome', 'principle', 'prescription')
 ORIGINS = ('patient', 'clinician', 'history', 'operator', 'unknown')
 CATEGORIES = ('literature', 'classics', 'formula', 'synthetic', 'unclassified')
+# Prefer an explicit operation on a local record over medical terms in its
+# description. A mere mention of a prescription or formula isn't an operation.
+WORKSPACE_ACTIONS = {
+    'intake': r'(?:\u5f55\u5165|\u4e0a\u4f20|\u5bfc\u5165|\u8865\u5f55|\u8865\u9f50|\u8865\u5168|\u6574\u7406|\u586b\u5199|\u4fdd\u5b58).{0,14}(?:\u8bb0\u5f55|\u75c5\u5386|\u8bbf\u6b21|\u9644\u4ef6|\u6587\u4ef6|\u56fe\u7247)|'
+              r'(?:\u95e8\u8bca\u8bb0\u5f55|\u75c5\u5386).{0,5}(?:\u5f55\u5165|\u8865\u5f55|\u4e0a\u4f20)|\b(?:upload|import|enter)\b.{0,20}\b(?:notes?|records?|files?)\b',
+    'cases': r'(?:\u67e5\u627e|\u68c0\u7d22|\u641c\u7d22|\u67e5\u9605|\u67e5\u770b|\u8c03\u51fa|\u6253\u5f00|\u7ffb\u627e|\u5bfb\u627e|\u627e).{0,18}(?:\u533b\u6848|\u75c5\u5386|\u75c5\u4f8b|\u60a3\u8005\u5e93)|'
+             r'\b(?:search|find|open|retrieve)\b.{0,24}\b(?:cases?|charts?|patient records?)\b',
+    'prescriptions': r'(?:\u6bd4\u8f83|\u5bf9\u6bd4|\u8c03\u51fa|\u6253\u5f00|\u5f55\u5165|\u4fee\u6539|\u5bfc\u5165|\u4fdd\u5b58|\u68c0\u7d22|\u641c\u7d22|\u67e5\u8be2).{0,12}(?:\u95e8\u8bca\u5904\u65b9|\u65e2\u5f80\u5904\u65b9|\u65e2\u5f80\u7528\u836f|'
+                     r'\u4e24(?:\u5f20|\u6b21)\u5904\u65b9|\u8fd9(?:\u4e2a|\u4e24\u5f20|\u5f20)\u5904\u65b9)|'
+                     r'(?:\u7ed9|\u66ff|\u4e3a).{0,12}(?:\u60a3\u8005|\u75c5\u4eba|\u6211).{0,12}(?:\u5f00(?:\u4e2a|\u4e00\u4e2a)?(?:\u836f|\u65b9)|\u8c03\u836f|\u52a0\u836f)|'
+                     r'\b(?:find|open|compare|save)\b.{0,18}\bprescriptions?\b',
+}
 PATTERNS = {
     'intake': r'\u6574\u7406|\u8865\u5145|\u8865\u9f50|\u7f3a\u9879|\u4e0a\u4f20|\u56db\u8bca|\bintake\b',
     'knowledge': r'\u77e5\u8bc6|\u6587\u732e|\u53e4\u7c4d|\u6307\u5357|\u6761\u6587|\u65b9\u836f|\bliterature\b',
@@ -94,12 +107,16 @@ def plan(value):
     exact(value, 'instruction task')
     instruction = text(value['instruction'], 1000)
     task = choice(value['task'], TASKS)
-    matches = [key for key, pattern in PATTERNS.items() if re.search(pattern, instruction, re.I)]
+    matches = [key for key, pattern in WORKSPACE_ACTIONS.items() if re.search(pattern, instruction, re.I)]
+    if not matches and knowledge_request(instruction):
+        matches = ['knowledge']
+    if not matches:
+        matches = [key for key, pattern in PATTERNS.items() if re.search(pattern, instruction, re.I)]
     selected = task if task != 'auto' else matches[0] if len(matches) == 1 else None
     return {'task': selected, 'candidates': matches, 'needs_selection': selected is None,
             'method': 'bounded_keyword_routing', 'model_called': False,
             'steps': {'intake': ['recognize', 'supplement', 'review', 'preview'],
-                      'knowledge': ['choose_public_source', 'ask', 'read_evidence'],
+                      'knowledge': ['ask', 'read_evidence'],
                       'cases': ['search_saved_collection', 'read_matches', 'open_comparison'],
                       'prescriptions': ['open_complete_workspace', 'review', 'explicit_save']}.get(selected, [])}
 

@@ -4,6 +4,7 @@ import json
 import threading
 import time
 import unittest
+from contextlib import nullcontext
 from unittest.mock import Mock, patch
 
 import expert_graph as expert
@@ -42,6 +43,9 @@ def fake_completion(request):
 
 
 class GraphTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch('kimi_binding._record', lambda provider: nullcontext(None)))
+
     @classmethod
     def setUpClass(cls):
         load_package('app', ROOT / 'knowledge/app')
@@ -81,12 +85,28 @@ class GraphTests(unittest.TestCase):
 
     def test_context_budget_keeps_complete_passages_and_reports_omissions(self):
         first = {**INDEX['chunks'][0], 'text': INDEX['chunks'][0]['text']+'x'*1800}
-        second = {**first, 'id': 'ft_'+'b'*24}
-        with patch.object(expert, 'select_passages', return_value=[first, second]):
+        second = {**first, 'id': 'ft_'+'b'*24, 'text': first['text'] + 'b'}
+        duplicate = {**first, 'id': 'ft_'+'c'*24}
+        with patch.object(expert, 'rank_passages', return_value=[first, second, duplicate]):
             result = self.run_graph()
-        self.assertEqual(result['retrieval_budget'], {'included': 1, 'omitted_for_budget': 1})
+        self.assertEqual(result['retrieval_budget'], {'ranked': 3, 'included': 1, 'omitted_for_budget': 1,
+                                                     'omitted_as_duplicate': 1, 'omitted_for_limit': 0})
         self.assertEqual(result['references'][0]['quote'], first['text'])
         self.assertEqual(result['generation_budget']['context_tokens'], 8192)
+
+    def test_fourth_complete_passage_fills_remaining_expert_budget(self):
+        chunks = [{**INDEX['chunks'][0], 'id': 'ft_' + marker * 24,
+                   'text': 'SyntheticHerb '.ljust(size, marker)}
+                  for marker, size in [('a', 1222), ('b', 1222), ('c', 1222), ('d', 43)]]
+        index = {**INDEX, 'chunks': chunks}
+        def by_fixture_order(scoped_index, *args, limit):
+            return scoped_index['chunks'][:limit]
+        with patch('app.fulltext.retrieve', side_effect=by_fixture_order):
+            result = expert.collaborate(validate_input(payload(), CATALOG), index,
+                                        config=CONFIG, transport=fake_completion, integrity=Mock())
+        self.assertEqual([row['quote'] for row in result['references']], [chunks[i]['text'] for i in (0, 1, 3)])
+        self.assertEqual(result['retrieval_budget']['ranked'], 4)
+        self.assertEqual(result['retrieval_budget']['omitted_for_budget'], 1)
 
     def test_invented_quote_and_unsourced_evidence_fail_that_role(self):
         for mutation in ('quote', 'source', 'basis', 'dose', 'url', 'truncated', 'tool'):
@@ -112,7 +132,7 @@ class GraphTests(unittest.TestCase):
 
     def test_evidence_cannot_select_a_passage_without_the_named_subject(self):
         unrelated = {**INDEX['chunks'][0], 'text': 'A complete fictional passage about an unrelated entity.'}
-        with patch.object(expert, 'select_passages', return_value=[unrelated]):
+        with patch.object(expert, 'rank_passages', return_value=[unrelated]):
             result = self.run_graph()
         self.assertEqual(result['roles']['evidence'], 'failed')
         self.assertEqual(result['reports']['evidence']['claims'], [])
@@ -290,7 +310,10 @@ class GraphTests(unittest.TestCase):
         public_index = copy.deepcopy(index or INDEX)
         if index is None:
             public_index['sources'][0]['pmid'] = '99999999'  # Synthetic identity, never a clinical citation.
-        return expert.collaborate(validate_input(body, CATALOG, input_type=expert.ExpertInput), public_index,
+        fixture_source = {**INDEX['sources'][0], 'pmid': '99999999'}
+        approved = {expert.passage_binding(fixture_source, INDEX['chunks'][0])}
+        with patch.object(expert, 'load_scope', return_value=approved):
+            return expert.collaborate(validate_input(body, CATALOG, input_type=expert.ExpertInput), public_index,
                                   api_config=KIMI_CONFIG, api_transport=remote or fake_completion,
                                   transport=Mock(side_effect=AssertionError('Local inference forbidden')),
                                   integrity=Mock(), **kwargs)
@@ -327,6 +350,18 @@ class GraphTests(unittest.TestCase):
             self.assertEqual(result['roles']['evidence'], 'insufficient')
             self.assertNotIn(INDEX['chunks'][0]['text'], json.dumps(sent))
             self.assertNotIn('private@example.com', json.dumps(sent))
+
+    def test_valid_pmid_cannot_authorize_an_edited_passage(self):
+        index = copy.deepcopy(INDEX)
+        index['sources'][0]['pmid'] = '99999999'
+        index['chunks'][0]['text'] += ' Unapproved notebook annotation.'
+        requests = []
+        def remote(request):
+            requests.append(request)
+            return fake_completion(request)
+        result = self.all_kimi(index=index, remote=remote)
+        self.assertEqual(result['retrieval_budget']['omitted_for_public_scope'], 1)
+        self.assertNotIn('notebook annotation', json.dumps(requests))
 
     def test_all_kimi_transport_failure_prevents_downstream_api_calls(self):
         barrier = threading.Barrier(2)

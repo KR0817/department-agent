@@ -720,6 +720,17 @@ input[type=file]:hover::file-selector-button { border-color: var(--accent); back
 #upload_retry { width: 100%; }
 
 #jobs { display: grid; gap: 8px; max-height: 432px; overflow-y: auto; padding: 4px; margin: 0 -4px; scrollbar-gutter: stable; }
+#queue_search_form { margin-bottom: 16px; }
+#queue_search_form .form-label { margin-bottom: 8px; }
+#queue_search_form .form-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 0; }
+#queue_search_scope { overflow-wrap: anywhere; }
+.queue-id-toggle { flex-direction: row; justify-content: flex-start; align-items: center; margin: 12px 0; }
+.job-upload-time, .queue-job-id { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+#jobs .job-upload-time { color: var(--muted); }
+.queue-job-id { font-family: var(--font-mono); overflow-wrap: anywhere; }
+#queue_pager:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-top: 12px; }
+#queue_pager button { padding-inline: 8px; }
+#queue_page { font-size: 13px; }
 .job {
   display: block;
   width: 100%;
@@ -766,9 +777,25 @@ input[type=file]:hover::file-selector-button { border-color: var(--accent); back
   margin: 16px 0 8px;
   font-size: 14px;
 }
-.source-actions > a { font-weight: 500; }
 .source-actions > .secondary { margin-left: auto; }
 .source-panel { padding: 12px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.csv-conflict-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.csv-conflict-line {
+  display: inline-block;
+  width: 100%;
+  vertical-align: top;
+  padding: 4px 8px;
+  border-inline-start: 3px solid var(--yellow-line);
+  background: var(--yellow-bg);
+}
+.csv-conflict-line::before {
+  display: block;
+  content: "第 " attr(data-line) " 行";
+  font-weight: 700;
+  color: var(--yellow-ink);
+  user-select: none;
+}
+.csv-conflict-line:focus { outline: 2px solid var(--accent); outline-offset: 0; }
 .source {
   max-height: 336px;
   overflow: auto;
@@ -846,6 +873,14 @@ input[type=file]:hover::file-selector-button { border-color: var(--accent); back
 }
 .saved-decision p { margin: 4px 0; }
 .saved-decision small { display: block; margin-top: 8px; }
+.local-review-draft {
+  margin-top: 12px; padding: 12px 16px;
+  border: 1px solid var(--yellow-line); border-radius: var(--r-lg); background: var(--yellow-bg);
+}
+.local-review-draft h5 { margin: 0; font-size: 14px; }
+.local-review-draft dl { margin: 8px 0; }
+.local-review-draft dt { margin-top: 6px; color: var(--muted); font-size: 12px; }
+.local-review-draft dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .field-review { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
 .default-accept-note { margin: 8px 0; }
 
@@ -956,7 +991,12 @@ input[type=file]:hover::file-selector-button { border-color: var(--accent); back
 /* ───────────── Outbox and admin ───────────── */
 .outbox-card { margin: 16px 0; padding: 24px; border: 1px solid var(--line); border-radius: var(--r-xl); background: var(--surface); }
 .outbox-card .field-heading h3 { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
-.outbox-card > .text-button { padding-left: 0; }
+.outbox-link-history { margin: 8px 0; overflow-wrap: anywhere; }
+.outbox-link-history > summary { cursor: pointer; padding: 10px 0; color: var(--accent-ink); }
+.followup-index-date { margin: 6px 0; font-weight: 600; }
+.outbox-sources .text-button { padding-left: 0; }
+.outbox-sources label { display: grid; gap: 4px; margin: 8px 0; max-width: 100%; min-width: 0; }
+.outbox-sources select { width: 100%; min-width: 0; text-overflow: ellipsis; }
 .outbox-form { margin-top: 12px; padding-top: 4px; border-top: 1px solid var(--line); }
 .outbox-form > button { margin-top: 8px; }
 .outbox-form .form-feedback { margin-bottom: 0; }
@@ -982,6 +1022,9 @@ input[type=file]:hover::file-selector-button { border-color: var(--accent); back
 .state-counts dt { overflow-wrap: anywhere; color: var(--muted); }
 .state-counts dd { margin: 0; font-family: var(--font-mono); font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
 .download-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+.admin-export-item { display: grid; gap: 4px; align-content: start; justify-items: start; flex: 0 1 260px; min-width: 0; }
+.admin-export-item [role="status"] { overflow-wrap: anywhere; }
+.admin-export-item [role="status"]:empty { display: none; }
 .user-list { padding: 0; list-style: none; }
 .user-list li {
   display: flex;
@@ -1229,6 +1272,14 @@ input[type=file]:hover::file-selector-button { border-color: var(--accent); back
 
 .registry-timeline, .registry-documents, .registry-followups { min-width: 0; margin-top: 32px; padding-top: 24px; border-top: 1px solid var(--line); }
 .registry-timeline > .patient-chart-section { max-width: 848px; }
+.registry-outpatient { min-width:0; margin-block:24px; }
+.outpatient-visit { border-top:1px solid var(--line); padding-block:12px; }
+.outpatient-visit summary { cursor:pointer; overflow-wrap:anywhere; font-weight:600; }
+.registry-note-fields { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:8px 16px; margin:16px 0; }
+.registry-note-fields dt { color:var(--muted); }
+.registry-note-fields dd { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.original-download { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; min-width:0; }
+.original-download button { max-width:100%; padding-inline:0; overflow-wrap:anywhere; text-align:start; }
 .registry-followups > .warning { margin: 16px 0; }
 .patient-followup { min-width: 0; margin-top: 12px; padding: 16px; border: 1px solid var(--line); border-radius: var(--r-xl); }
 .patient-followup h3 { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
@@ -1494,6 +1545,15 @@ input[type=file]:hover::file-selector-button { border-color: var(--accent); back
   font-weight: 600;
 }
 .care-action-form form, .care-editor form { display: grid; gap: 12px; min-width: 0; margin-top: 16px; }
+.care-draft-conflict {
+  margin-top: 12px; padding: 12px 16px; border: 1px solid var(--yellow-line);
+  border-radius: var(--r-lg); background: var(--yellow-bg);
+}
+.care-draft-conflict h4, .care-change h5 { margin: 0; font-size: 14px; }
+.care-change { margin: 12px 0; padding-top: 8px; border-top: 1px solid var(--yellow-line); }
+.care-change dl { margin: 4px 0; display: grid; grid-template-columns: auto minmax(0,1fr); gap: 4px 12px; }
+.care-change dt { color: var(--muted); font-size: 12px; }
+.care-change dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .care-action-form input, .care-action-form textarea,
 .care-editor input, .care-editor textarea, .care-editor select,
 .care-range input, .care-range select { width: 100%; min-width: 0; }
@@ -1868,6 +1928,8 @@ input[type=file]:hover::file-selector-button { border-color: var(--accent); back
   .admin-section .value-unit { grid-template-columns: 1fr; }
   .download-actions { flex-direction: column; }
   .download-actions a { width: 100%; }
+  .admin-export-item { flex-basis: auto; }
+  .admin-export-item button { width: 100%; }
   .outbox-form > button { width: 100%; }
   .recovery-status { padding: 12px; }
   .recovery-actions > button { flex: 1 1 auto; }

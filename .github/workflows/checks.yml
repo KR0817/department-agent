@@ -54,7 +54,7 @@ jobs:
         run: uv run --frozen python scripts/release_check.py
       - name: Run module tests
         run: uv run --frozen python scripts/check.py
-      - name: Run assistant and knowledge state tests
-        run: node --test tests/assistant_state.test.cjs tests/knowledge_state.test.cjs
+      - name: Run workbench state tests
+        run: node --test tests/assistant_state.test.cjs tests/knowledge_state.test.cjs tests/clinical_review_navigation.test.cjs tests/outpatient_intake.test.cjs
       - name: Run isolated integration smoke
         run: uv run --frozen python scripts/smoke_test.py

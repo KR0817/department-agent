@@ -87,6 +87,31 @@ class AttentionTests(unittest.TestCase):
         result = self.evaluate(self.visit('2026-10-23', self.fact(value='999')))
         self.assertNotIn('critical_report', self.kinds(result))
 
+    def test_current_report_after_unrelated_negation_preserves_source_statement(self):
+        current = '\u672c\u6b21\u68c0\u9a8c\u62a5\u544a\u63d0\u793a\u5371\u6025\u503c'
+        for prefix in ('\u60a3\u8005\u65e0\u53d1\u70ed\u3002', '\u65e2\u5f80\u672a\u89c1\u5371\u6025\u503c\u3002', '\u65e2\u5f80\u672a\u89c1\u5371\u6025\u503c\uff0c\u4f46'):
+            text = prefix + current + '\u3002'
+            with self.subTest(prefix=prefix):
+                result = self.evaluate(self.visit('2026-10-23', self.fact('inpatient_exams', text, '')))
+                self.assertEqual(self.kinds(result), ['critical_report'])
+                evidence = result['items'][0]['evidence'][0]
+                self.assertEqual(result['items'][0]['trigger_text'], current)
+                self.assertIn(text, evidence['quote'])
+
+    def test_scoping_does_not_detach_a_correction_or_inherited_subject(self):
+        current = '\u62a5\u544a\u63d0\u793a\u5371\u6025\u503c'
+        for text in ('\u60a3\u8005\u65e0\u53d1\u70ed\u3002' + current, current + '\u3002\u60a3\u8005\u65e0\u53d1\u70ed\u3002'):
+            result = self.evaluate(self.visit('2026-10-23', self.fact('inpatient_exams', text, '')))
+            self.assertEqual(result['items'][0]['trigger_text'], current)
+        for text in ('\u672c\u6b21\u68c0\u9a8c\u62a5\u544a\u63d0\u793a\u5371\u6025\u503c\u3002\u5df2\u590d\u6838\u4e3a\u8bef\u62a5\u3002',
+                     '\u6bcd\u4eb2\u6765\u8bca\u3002\u672c\u6b21\u68c0\u9a8c\u62a5\u544a\u63d0\u793a\u5371\u6025\u503c\u3002',
+                     '\u5ba3\u6559\u5185\u5bb9\u5982\u4e0b\u3002\u672c\u6b21\u68c0\u9a8c\u62a5\u544a\u63d0\u793a\u5371\u6025\u503c\u3002',
+                     '\u5982\u679c\u672c\u6b21\u68c0\u9a8c\u62a5\u544a\u63d0\u793a\u5371\u6025\u503c\uff0c\u8bf7\u8054\u7cfb\u3002',
+                     '\u672c\u6b21\u68c0\u9a8c\u62a5\u544a\u63d0\u793a\u5371\u6025\u503c\uff1f'):
+            with self.subTest(text=text):
+                result = self.evaluate(self.visit('2026-10-23', self.fact('inpatient_exams', text, '')))
+                self.assertNotIn('critical_report', self.kinds(result))
+
     def test_confirmed_critical_pending_handling_remains_red(self):
         for text in ['\u62a5\u544a\u5371\u6025\u503c\uff0c\u5c1a\u672a\u5904\u7406', '\u5371\u6025\u503c\u672a\u5904\u7f6e',
                      '\u5df2\u590d\u6838\u786e\u8ba4\u5371\u6025\u503c']:

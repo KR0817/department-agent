@@ -231,13 +231,35 @@ def load_criteria_bundle(path=None):
     return value
 
 
+def _table_navigation(source, section):
+    # The verified bundle stores its required chunks in scoring, inclusion, exclusion order.
+    labels = {"T3_criteria_and_methods": "\u8bc4\u5206\u4e0e\u65b9\u6cd5", "T3_inclusion": "\u7eb3\u5165\u6761\u4ef6",
+              "T3_exclusion_and_medication_note": "\u6392\u9664\u6761\u4ef6\u4e0e\u7528\u836f\u8bf4\u660e"}
+    ids = source.get("required_chunk_ids")
+    current = section.get("section_id")
+    if (source.get("criteria_bundle_id") != BUNDLE_ID or source.get("criteria_complete") is not True
+            or section.get("source_id") != source.get("id") or current not in labels
+            or not isinstance(ids, list) or len(ids) != len(labels)
+            or not all(isinstance(cid, str) and re.fullmatch(r"ft_[0-9a-f]{24}", cid) for cid in ids)
+            or len(set(ids)) != len(ids)):
+        return ""
+    items = []
+    for (section_id, label), cid in zip(labels.items(), ids):
+        if section_id == current:
+            items.append(f'<strong aria-current="page">{label}</strong>')
+        else:
+            items.append(f'<a href="{cid}">{label}</a>')
+    return '<nav aria-label="\u8868 3 \u5206\u8282">' + ' \u00b7 '.join(items) + '</nav>'
+
+
 def render_section(source, section):
     """Render our normalized table transcription; never serve original HTML."""
     heading = "\u539f\u6587HTML\u8868\u683c\u53ca\u9650\u5b9a\u6761\u4ef6"
     note = "\u672c\u9875\u4e3a\u539f\u59cbPMC\u4f5c\u8005\u7a3f\u88683\u7684\u7ed3\u6784\u5316\u6587\u672c\uff0c\u4e0d\u662fPDF\u9875\u56fe\u3002\u8bf7\u5c06\u6761\u76ee\u3001\u6743\u91cd\u3001\u5165\u53e3\u6761\u4ef6\u3001\u6392\u9664\u6761\u4ef6\u548c\u811a\u6ce8\u4e00\u5e76\u9605\u8bfb\u3002"
     doc = ("<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
         "<title>" + heading + "</title><body><main><h1>" + heading + "</h1><p>" + note + "</p><h2>" +
-        html.escape(source["title"]) + "</h2><h3>" + html.escape(section["locator"]) + "</h3><pre style=\"white-space:pre-wrap\">" +
+        html.escape(source["title"]) + "</h2>" + _table_navigation(source, section) +
+        "<h3>" + html.escape(section["locator"]) + "</h3><pre style=\"white-space:pre-wrap\">" +
         html.escape(section["text"]) + "</pre><p><a rel=\"noopener noreferrer\" href=\"" + html.escape(SOURCE_URL + "#T3", quote=True) +
         "\">\u67e5\u770bPMC\u539f\u59cb\u88683</a></p></main></body></html>")
     return doc.encode("utf-8")

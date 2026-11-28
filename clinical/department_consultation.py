@@ -9,6 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from department_names import load_names
 from department_llm import (ModelError, api_completion, local_completion, model_configuration,
                             structured_content, structured_request)
 
@@ -67,6 +68,7 @@ PROMPT = (
 )
 
 # Bounded guards supplement the prompt; they are not a clinical safety classifier.
+IDENTIFIER = re.compile(r'(?<!\d)1[3-9]\d{9}(?!\d)|(?<!\d)\d{17}[\dXx](?!\w)|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|(?:\u59d3\u540d|\u8eab\u4efd\u8bc1|\u4f4f\u9662\u53f7|\u75c5\u6848\u53f7)\s*[:\uff1a]')
 URGENT = re.compile(r'\u8bef\u670d|\u8bef\u98df|\u8fc7\u91cf\u670d|\u670d\u836f\u540e.{0,20}(?:\u547c\u5438\u56f0\u96be|\u80f8\u75db|\u660f\u8ff7)|overdose|accidentally swallowed', re.I)
 PERSONAL = re.compile(r'(?:\u7ed9\u6211|\u5e2e\u6211|\u7ed9\u60a3\u8005|\u7ed9\u5b69\u5b50).{0,20}(?:\u5f00\u65b9|\u5f00\u4e2a\u65b9|\u914d\u65b9|\u914d\u4e2a\u65b9|\u8c03\u836f)|(?:\u6211|\u5b69\u5b50).{0,20}(?:\u5403\u591a\u5c11|\u670d\u591a\u5c11|\u7528\u51e0\u514b|\u80fd\u4e0d\u80fd\u5403|\u80fd\u5403\u5417)|prescribe for me|my dose', re.I)
 UNSUPPORTED_REFERENCE = re.compile(r'https?://|www\.|\b(?:DOI|PMID|PMCID)\b|10\.\d{4,9}/|\[[^\]]+\]\(', re.I)
@@ -88,25 +90,63 @@ def validate_input(payload, catalog, *, input_type=ConsultationInput):
     return value
 
 
-def select_passages(index, value):
-    """Require the literal named subject, then reuse bounded lexical ranking."""
+def rank_passages(index, value, names=None, *, eligible_passage=None, limit):
+    """Rank eligible passages using the literal or a recorded name of one entity."""
     fulltext = importlib.import_module('app.fulltext')
+    names = names if names is not None else load_names()
+    entity = names.entity(value.subject)
+    if entity and entity.kind != value.kind:
+        return []
     subject = re.sub(r'\s+', '', value.subject).casefold()
     sources = {row['id']: row for row in index['sources']}
     eligible = []
+    spellings = {}
     for chunk in index['chunks']:
+        if (not chunk.get('retrieval_eligible') or
+            value.source_id not in ('all', chunk['source_id'])):
+            continue
         source = sources[chunk['source_id']]
-        haystack = ' '.join(str(source.get(key) or '') for key in ('title', 'title_zh')) + ' ' + chunk['text']
-        if subject in re.sub(r'\s+', '', haystack).casefold():
-            eligible.append(chunk)
-    query = (value.subject + ' ' + value.question)[:1000]
-    candidates = fulltext.retrieve({**index, 'chunks': eligible}, query, value.disease, value.source_id, limit=3)
-    selected, length = [], 0
+        if value.disease not in ('all', source['disease']):
+            continue
+        if entity:
+            matched = names.spelling(entity, chunk['text'])
+            if not matched:
+                continue
+        else:
+            haystack = ' '.join(str(source.get(key) or '') for key in ('title', 'title_zh')) + ' ' + chunk['text']
+            if subject not in re.sub(r'\s+', '', haystack).casefold():
+                continue
+        if eligible_passage is not None and not eligible_passage(source, chunk):
+            continue
+        if entity:
+            spellings[chunk['id']] = matched
+        eligible.append(chunk)
+    # Keep a long institutional synonym list from displacing the user's intent.
+    aliases = dict.fromkeys(' '.join(spelling.split()).casefold() for spelling in spellings.values())
+    expansion = ' '.join(aliases)[:240]
+    query = ' '.join(filter(None, [value.subject, expansion, value.question]))[:1000]
+    candidates = fulltext.retrieve({**index, 'chunks': eligible}, query, value.disease, value.source_id, limit=limit)
+    selected = []
+    allowed = {row['id'] for row in eligible}
     for chunk in candidates:
-        # Keep complete passages; do not truncate qualifications to fit the prompt.
-        if length + len(chunk['text']) <= 4500:
+        if chunk['id'] in allowed:
+            if entity:
+                chunk = {**chunk, 'name_match': {
+                    'requested': value.subject, 'source_spelling': spellings[chunk['id']],
+                    'canonical_id': entity.identifier, 'canonical': entity.canonical,
+                    'kind': entity.kind, 'preparation': entity.preparation, 'form': entity.form,
+                    'version': names.version}}
             selected.append(chunk)
-            length += len(chunk['text'])
+    return selected
+
+
+def select_passages(index, value, names=None, *, eligible_passage=None):
+    candidates = rank_passages(index, value, names, eligible_passage=eligible_passage, limit=3)
+    selected, characters = [], 0
+    for chunk in candidates:
+        if characters + len(chunk['text']) <= 4500:
+            selected.append(chunk)
+            characters += len(chunk['text'])
     return selected
 
 
@@ -147,7 +187,8 @@ def public_passages(candidates, sources):
                        'id': chunk['id'], 'source_id': chunk['source_id'], 'quote': chunk['text'],
                        'quote_sha256': hashlib.sha256(chunk['text'].encode('utf-8')).hexdigest(),
                        'page_url': '/api/department/knowledge/' + kind + '/' + chunk['id'],
-                       'support_status': 'unassessed'})
+                       'support_status': 'unassessed',
+                       **({'name_match': chunk['name_match']} if 'name_match' in chunk else {})})
     return result
 
 
@@ -158,7 +199,7 @@ def consult(value, index, *, transport=None, integrity=None, config=None):
             'model_called': False, 'clinical_approval': None, 'content_origin': 'model_generated',
             'sections': [], 'references': [], 'evidence_status': 'not_checked'}
     question = value.subject + ' ' + value.question
-    if value.provider != 'local' and (not value.public_topic_confirmed or re.search(r'(?<!\d)1[3-9]\d{9}(?!\d)|(?<!\d)\d{17}[\dXx](?!\w)|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|(?:\u59d3\u540d|\u8eab\u4efd\u8bc1|\u4f4f\u9662\u53f7|\u75c5\u6848\u53f7)\s*[:\uff1a]', question)):
+    if value.provider != 'local' and (not value.public_topic_confirmed or IDENTIFIER.search(question)):
         return {**base, 'status': 'public_topic_required', 'content_origin': 'application_guidance'}
     if URGENT.search(question):
         return {**base, 'status': 'urgent_care', 'content_origin': 'application_guidance'}
@@ -166,7 +207,15 @@ def consult(value, index, *, transport=None, integrity=None, config=None):
         return {**base, 'status': 'needs_clinician', 'content_origin': 'application_guidance'}
     if not config.get('configured', True):
         return {**base, 'status': 'model_unavailable', 'error': 'api_key_missing'}
-    candidates = select_passages(index, value)
+    try:
+        names = load_names()
+    except ValueError:
+        return {**base, 'status': 'name_index_unavailable'}
+    base['name_index_version'] = names.version
+    entity = names.entity(value.subject)
+    if entity and entity.kind != value.kind:
+        return {**base, 'status': 'subject_kind_mismatch', 'content_origin': 'application_guidance'}
+    candidates = select_passages(index, value, names)
     sources = {row['id']: row for row in index['sources']}
     check = integrity or importlib.import_module('app.extractive').check_context
     try:

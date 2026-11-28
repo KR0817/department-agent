@@ -137,6 +137,16 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertTrue(report['passed'], report)
         self.assertEqual(report['files_checked'], 1)
 
+    def test_only_reviewed_routing_fixture_is_releasable(self):
+        name = release_check.PUBLIC_ROUTING_CASES
+        reviewed = (ROOT / name).read_text(encoding='utf-8')
+        self.stage(name, reviewed.replace('\n', '\r\n'))
+        self.assertTrue(release_check.scan(self.root)['passed'])
+        changed = json.loads(reviewed)
+        changed['cases'].append({'question': 'Extra unreviewed example'})
+        self.stage(name, json.dumps(changed))
+        self.assertIn('unreviewed_routing_case_data', self.rules(release_check.scan(self.root)))
+
     def test_knowledge_seed_contract_is_enforced(self):
         valid = {'schema': 'synthetic-knowledge-demo-v1', 'data_origin': 'synthetic', 'clinical_release': False}
         self.stage('knowledge/data/demo.json', json.dumps(valid))

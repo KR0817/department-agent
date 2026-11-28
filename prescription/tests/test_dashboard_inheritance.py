@@ -43,7 +43,9 @@ class InheritanceDashboardTests(unittest.TestCase):
         view = build_view(bundle)
         page = render_inheritance(bundle, view)
         embedded = json.loads(re.search(r'<script id="inheritance-data" type="application/json">(.*?)</script>', page, re.S)[1])
-        self.assertEqual(embedded, {"bundle": bundle, "view": view})
+        self.assertEqual(set(embedded), {"bundle", "view", "completeness"})
+        self.assertEqual(embedded["bundle"], bundle)
+        self.assertEqual(embedded["view"], view)
         self.assertEqual(bundle, original)
         for number in range(1, 6):
             self.assertEqual(page.count(f'id="stage-{number}"'), 1)

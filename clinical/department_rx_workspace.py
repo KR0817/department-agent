@@ -6,6 +6,7 @@ import hashlib
 from html.parser import HTMLParser
 import importlib
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -144,7 +145,14 @@ class FullWorkspace:
             private_root = self.root / 'work'
             if resolved == private_root or not resolved.is_relative_to(private_root):
                 raise FullError(503, 'WORKSPACE_STATE_INVALID')
-            binding = hashlib.sha256((str(self.root) + '\n' + str(self.site)).encode('utf-8')).hexdigest()
+            # The launcher rebuilds its synthetic presentation under a content hash.
+            # Preserve that launcher's existing collection binding across builds.
+            binding_site = self.site
+            if (os.environ.get('DEPARTMENT_GENERATED_DEMO_SITE') == str(self.site)
+                    and self.site.parent == private_root / 'demo-sites'
+                    and re.fullmatch(r'[a-f0-9]{64}', self.site.name)):
+                binding_site = private_root / 'demo-site'
+            binding = hashlib.sha256((str(self.root) + '\n' + str(binding_site)).encode('utf-8')).hexdigest()
             marker = json.dumps({'schema': 'department-mingyirx-workspace-v1',
                                  'source_binding': binding}, sort_keys=True).encode('ascii')
             marker_path = state / _MARKER

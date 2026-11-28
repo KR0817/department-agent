@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from department_rx_workspace import FullError, FullWorkspace, PREFIX, _scoped_index
+from department_rx_workspace import FullError, FullWorkspace, PREFIX, _MARKER, _scoped_index
 
 
 ROOT = Path(os.environ.get('DEPARTMENT_MINGYIRX_ROOT', Path(__file__).resolve().parents[1] / 'prescription'))
@@ -206,6 +206,17 @@ class FullWorkspaceTests(unittest.TestCase):
         (other_site / 'index.html').write_bytes((SITE / 'index.html').read_bytes())
         self.assert_error(503, 'WORKSPACE_STATE_NOT_OWNED', FullWorkspace, ROOT, other_site, self.state)
         self.assert_error(503, 'WORKSPACE_STATE_INVALID', FullWorkspace, ROOT, SITE, ROOT / 'outputs/not-state')
+
+    @unittest.skipUnless(SITE.parent == ROOT / 'work/demo-sites', 'Requires the versioned synthetic demo')
+    def test_generated_assets_resume_a_legacy_collection(self):
+        marker = self.state / _MARKER
+        binding = hashlib.sha256((str(ROOT.resolve()) + '\n' + str(ROOT.resolve() / 'work/demo-site')).encode()).hexdigest()
+        self.assertEqual(json.loads(marker.read_text(encoding='ascii'))['source_binding'], binding)
+        result = self.workspace.commit(self.committed())
+        reopened = FullWorkspace(ROOT, SITE, self.state)
+        self.assertEqual(reopened.status()['revision'], result['revision'])
+        with patch.dict(os.environ, {'DEPARTMENT_GENERATED_DEMO_SITE': ''}):
+            self.assert_error(503, 'WORKSPACE_STATE_NOT_OWNED', FullWorkspace, ROOT, SITE, self.state)
 
     def test_independent_users_have_independent_records_and_nonce(self):
         other = FullWorkspace(ROOT, SITE, self.folder / 'another-user-state')

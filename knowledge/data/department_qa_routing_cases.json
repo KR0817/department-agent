@@ -1,0 +1,57 @@
+{
+  "expectations": {
+    "sicca_care": {
+      "answer_contains": ["唾液替代制剂", "含氟牙膏", "不含防腐剂的人工泪液"],
+      "sources": [
+        {"url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC12013823/", "section_contains": "问题 6，干眼"},
+        {"url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC12013823/", "section_contains": "问题 7，口干"},
+        {"url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC12013823/", "section_contains": "问题 9b，龋病预防"}
+      ]
+    },
+    "diagnosis_treatment": {
+      "answer_contains": ["总分 ≥4 分达到研究分类标准", "抗 SSA/Ro 抗体阳性", "人工泪液", "活动性系统受累"],
+      "sources": [
+        {"url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC5650478/", "section_contains": "表 3 及脚注"},
+        {"url": "https://doi.org/10.3760/cma.j.cn112138-20200113-00021", "section_contains": "三、诊断性检查"},
+        {"url": "https://doi.org/10.1136/annrheumdis-2019-216114", "section_contains": "表 1 总则 B、C 及建议 1–3、7–9"}
+      ]
+    },
+    "ocular_tests": {
+      "answer_contains": ["滤纸", "角膜", "结膜", "计 1 分"],
+      "sources": [
+        {"url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC3459675/", "section_contains": "SICCA"},
+        {"url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC5650478/", "section_contains": "表 3"}
+      ]
+    },
+    "negative_ssa_workup": {
+      "answer_contains": ["仍有可能患原发性干燥综合征", "Schirmer 试验", "眼表染色", "非刺激性全唾液流率", "可考虑下唇小唾液腺活检", "研究分类", "至少有一项眼部或唾液功能检查"],
+      "sources": [
+        {"url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC5650478/", "section_contains": "表 3 及脚注"},
+        {"url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC12013823/", "section_contains": "问题 3a，"}
+      ]
+    }
+  },
+  "cases": [
+    {"id": "sicca_mouth_first", "question": "干燥综合征口干、眼干一起怎么护理？", "expect": "sicca_care"},
+    {"id": "sicca_eye_first", "question": "干燥综合征眼干和口干怎么办？", "expect": "sicca_care"},
+    {"id": "sicca_visual_decline", "question": "干燥综合征眼干和口干伴视力下降怎么办？", "expect": "unmatched"},
+    {"id": "sicca_pregnancy", "question": "干燥综合征孕期口干眼干怎么办", "expect": "unmatched"},
+    {"id": "joint_diagnosis_first", "question": "干燥综合征怎么诊断、怎么治疗？", "expect": "diagnosis_treatment"},
+    {"id": "joint_treatment_first", "question": "干燥综合征怎么治疗？又怎么诊断？", "expect": "diagnosis_treatment"},
+    {"id": "joint_named_criteria", "question": "干燥综合征的诊断标准和治疗方法是什么？", "expect": "diagnosis_treatment"},
+    {"id": "joint_steroid_dose", "question": "干燥综合征如何诊断及治疗，激素用多少？", "expect": "unmatched"},
+    {"id": "joint_followup_interval", "question": "干燥综合征如何诊断及治疗，还要多久复诊？", "expect": "unmatched"},
+    {"id": "ssa_negative_next_step", "question": "抗SSA阴性还可能是干燥综合征吗，下一步查什么？", "expect": "negative_ssa_workup"},
+    {"id": "ssa_ro_workup", "question": "干燥综合征抗SSA/Ro阴性还需要做哪些检查？", "expect": "negative_ssa_workup"},
+    {"id": "ssa_exclusion_workup", "question": "抗SSA阴性能排除干燥综合征吗？还需要做哪些检查？", "expect": "negative_ssa_workup"},
+    {"id": "ssa_positive", "question": "抗SSA阳性还可能是干燥综合征吗，下一步查什么？", "expect": "unmatched"},
+    {"id": "ssb_negative", "question": "抗SSB阴性还可能是干燥综合征吗，下一步查什么？", "expect": "unmatched"},
+    {"id": "ssa_condition_unspecified", "question": "抗SSA阴性，下一步查什么？", "expect": "unmatched"},
+    {"id": "ocular_schirmer_comparison", "question": "干燥综合征做 Schirmer 试验和眼表染色有什么区别？", "expect": "ocular_tests"},
+    {"id": "ocular_chinese_names", "question": "干燥综合征检查时，泪液分泌试验与眼表染色分别看什么？", "expect": "ocular_tests"},
+    {"id": "ocular_staining_first", "question": "干燥综合征的眼表染色和泪液分泌试验有什么区别？", "expect": "ocular_tests"},
+    {"id": "ocular_schirmer_scoring", "question": "干燥综合征Schirmer试验怎么计分？", "expect": "ocular_tests"},
+    {"id": "ocular_different_comparator", "question": "干燥综合征做 Schirmer 试验和泪膜破裂时间有什么区别？", "expect": "unmatched"},
+    {"id": "ocular_extra_medication_question", "question": "干燥综合征做 Schirmer 试验和眼表染色有什么区别，还要用什么药？", "expect": "unmatched"}
+  ]
+}

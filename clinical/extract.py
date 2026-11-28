@@ -39,7 +39,7 @@ SCHEMA = {'type': 'object', 'properties': {'visits': {'type': 'array', 'items': 
         'required': ['code', 'value', 'unit', 'line'], 'additionalProperties': False}}},
     'required': ['date', 'date_line', 'facts'], 'additionalProperties': False}}},
     'required': ['visits'], 'additionalProperties': False}
-OCR = LocalTesseractOcr(pathlib.Path('/usr/bin/tesseract'), language='chi_sim+eng')
+OCR = LocalTesseractOcr.from_environment(default_language='chi_sim+eng')
 MODEL_DIGESTS = {
     'qwen3:4b': '359d7dd4bcdab3d86b87d73ac27966f4dbb9f5efdfcc75d34a8764a09474fae7',
     'qwen3:14b': 'bdbd181c33f2ed1b31c972991882db3cf4d192569092138a7d29e973cd9debe8',
@@ -183,10 +183,11 @@ def _numeric_source_matches(code, value, evidence, text):
     return bool(re.search(pattern, evidence, re.I))
 
 
-def validate_result(result, text):
+def validate_result(result, text, *, csv_line_numbers=None):
     """Reject unsupported/colliding facts rather than repairing model output."""
     visits = {}
-    for visit in result.get('visits', []):
+    first_csv_lines = {}
+    for index, visit in enumerate(result.get('visits', [])):
         date = visit.get('date', '')
         if not isinstance(date, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', date):
             raise ValueError('Visit date requires an explicit YYYY-MM-DD source value')
@@ -216,7 +217,12 @@ def validate_result(result, text):
                 raise ValueError('Numeric value must match its source field, not an identifier or date')
             if code in ('dryness', 'fatigue', 'pain') and (not value.isdigit() or not 0 <= int(value) <= 10):
                 raise ValueError('Symptom value out of range; source review required')
+            if csv_line_numbers is not None:
+                line = csv_line_numbers[index]
+                first_line = first_csv_lines.setdefault((date, event_id, code), line)
             if code in facts and (facts[code]['value'], facts[code]['unit']) != (value, unit):
+                if csv_line_numbers is not None:
+                    raise ValueError(f'CSV conflict for field {code} on lines {first_line} and {line}')
                 raise ValueError('Conflicting values for the same visit and field')
             facts[code] = {'code': code, 'value': value, 'unit': unit, 'quote': evidence}
     if not visits or not any(visits.values()):
@@ -358,14 +364,15 @@ def extract_text(text, model_url, model, patient_context=None):
 
 
 def extract_csv(text, patient_context=None):
-    lines = [line for line in text.splitlines() if line.strip() and not line.startswith('#')]
-    rows = list(csv.DictReader(lines))
+    lines = text.splitlines()
+    line_numbers = [n for n, line in enumerate(lines, 1) if line.strip() and not line.startswith('#')]
+    rows = list(csv.DictReader(lines[n - 1] for n in line_numbers))
     if not rows or len(rows) > 100:
         raise ValueError('CSV requires 1-100 rows')
     required = {'patient_id', 'name', 'visit_date', 'code', 'value', 'unit'}
     if not required.issubset(rows[0]):
         raise ValueError('CSV requires patient_id,name,visit_date,code,value,unit')
-    if len(lines) != len(rows) + 1 or any(not isinstance(r.get(key), str) for r in rows for key in required):
+    if len(line_numbers) != len(rows) + 1 or any(not isinstance(r.get(key), str) for r in rows for key in required):
         raise ValueError('CSV requires one physical line per record and an explicit name')
     if patient_context is None:
         ids, names = {r['patient_id'] for r in rows}, {r['name'] for r in rows}
@@ -387,7 +394,12 @@ def extract_csv(text, patient_context=None):
                 selected_identity['identity_fields'][key] = 'source'
         if all(value == 'source' for value in selected_identity['identity_fields'].values()):
             selected_identity['identity_source'] = 'source'
-    visits = [{'date': r['visit_date'], 'date_quote': line, 'event_id': r.get('event_id', ''),
-               'facts': [{'code': r['code'], 'value': r['value'], 'unit': r['unit'],
-                          'quote': line}]} for r, line in zip(rows, lines[1:])]
-    return {**selected_identity, 'visits': validate_result({'visits': visits}, text), 'model': 'deterministic-csv'}
+    record_lines = line_numbers[1:]
+    visits = []
+    for row, number in zip(rows, record_lines):
+        line = lines[number - 1]
+        fact = {'code': row['code'], 'value': row['value'], 'unit': row['unit'], 'quote': line}
+        visits.append({'date': row['visit_date'], 'date_quote': line,
+                       'event_id': row.get('event_id', ''), 'facts': [fact]})
+    validated = validate_result({'visits': visits}, text, csv_line_numbers=record_lines)
+    return {**selected_identity, 'visits': validated, 'model': 'deterministic-csv'}

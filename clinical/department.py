@@ -3,6 +3,8 @@ import hashlib
 import json
 import os
 import pathlib
+import subprocess
+import sys
 import threading
 
 from fastapi import APIRouter, HTTPException, Request
@@ -13,6 +15,9 @@ router = APIRouter(prefix='/api/department')
 _services = {}
 _lock = threading.Lock()
 _workspaces = {}
+_binding_lock = threading.Lock()
+_binding_windows = {}
+_windows_desktop = sys.platform == 'win32'
 
 
 def source_root(name):
@@ -33,7 +38,8 @@ def service(name):
         if name not in _services:
             if name == 'knowledge':
                 from department_knowledge import Knowledge
-                _services[name] = Knowledge(source_root(name))
+                data = pathlib.Path(os.environ.get('AGENT_DATA', '/data'))
+                _services[name] = Knowledge(source_root(name), history_path=data / 'expert-history.sqlite')
             else:
                 from department_analysis import Analysis
                 _services[name] = Analysis(source_root(name))
@@ -91,9 +97,83 @@ def status():
             'clinical_authority': 'existing_reviewed_workflow', 'automatic_prescribing': False}
 
 
+def _binding_admin(request):
+    from local_directory import local_peer
+    user = getattr(request.state, 'user', None) or {}
+    return (_windows_desktop and user.get('role') == 'admin'
+            and request.url.hostname in ('localhost', '127.0.0.1') and local_peer(request))
+
+
 @router.get('/knowledge/catalog')
-async def knowledge_catalog():
-    return await invoke('knowledge', 'catalog')
+async def knowledge_catalog(request: Request):
+    catalog = await invoke('knowledge', 'catalog')
+    allowed = _binding_admin(request)
+    return {**catalog, 'can_manage_api_bindings': allowed, 'can_manage_kimi_binding': allowed}
+
+
+def _binding_result(provider, action, demo):
+    from kimi_binding import BindingError, binding_status, bind_current
+
+    with _binding_lock:
+        bound = binding_status(provider) == 'bound'
+        window = _binding_windows.get(provider)
+        exit_code = window.poll() if window is not None else None
+        opened = window is not None and exit_code is None
+        if action is None or opened or (action == 'bind' and bound):
+            return {'bound': bound, 'window_open': opened, 'window_failed': exit_code not in (None, 0)}
+        if action == 'replace' and not bound:
+            raise HTTPException(409, 'Refresh the binding status before continuing')
+        if action == 'bind' and not demo:
+            try:
+                bind_current(provider)
+                return {'bound': True, 'window_open': False, 'window_failed': False}
+            except BindingError as exc:
+                if exc.code not in ('api_key_missing', 'invalid_key_format', 'api_authentication_failed',
+                                    'api_model_unavailable', 'api_permission_denied'):
+                    raise
+        # The demo session is issued on the home page. Confirm reuse in the
+        # native Windows dialog before allowing that session to save anything.
+        script = pathlib.Path(__file__).resolve().parents[1] / 'scripts' / 'check_kimi.py'
+        windowed = pathlib.Path(sys.executable).with_name('pythonw.exe')
+        args = [str(windowed) if windowed.is_file() else sys.executable, '-B', str(script),
+                '--bind-interactive', '--provider', provider]
+        if demo and action == 'bind':
+            args.append('--reuse-current')
+        _binding_windows[provider] = subprocess.Popen(args, cwd=script.parent.parent, creationflags=subprocess.CREATE_NO_WINDOW,
+                                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return {'bound': bound, 'window_open': True, 'window_failed': False}
+
+
+@router.api_route('/knowledge/kimi-binding', methods=['GET', 'POST'])
+async def knowledge_kimi_binding(request: Request):
+    return await knowledge_api_binding('kimi', request)
+
+
+@router.api_route('/knowledge/api-binding/{provider}', methods=['GET', 'POST'])
+async def knowledge_api_binding(provider: str, request: Request):
+    from kimi_binding import BindingError
+
+    origin = request.headers.get('origin')
+    expected = 'http://' + request.headers.get('host', '')
+    if (not _binding_admin(request) or request.url.query or request.url.scheme != 'http'
+            or request.headers.get('sec-fetch-site', 'same-origin') != 'same-origin'
+            or origin not in ((expected,) if request.method == 'POST' else (expected, None))):
+        raise HTTPException(403, 'Local administrator session required')
+    if provider not in ('kimi', 'deepseek'):
+        raise HTTPException(404, 'Unknown API provider')
+    if request.method == 'GET' and (request.headers.get('content-length', '0') != '0'
+                                    or 'transfer-encoding' in request.headers):
+        raise HTTPException(422, 'Empty request required')
+    action = None
+    if request.method == 'POST':
+        data = await payload(request, 64)
+        if set(data) != {'action'} or data['action'] not in ('bind', 'replace'):
+            raise HTTPException(422, 'Invalid binding action')
+        action = data['action']
+    try:
+        return await run_in_threadpool(_binding_result, provider, action, request.state.user.get('id') == 'demo')
+    except (OSError, BindingError):
+        raise HTTPException(503, 'Local API binding unavailable') from None
 
 
 @router.get('/knowledge/library')
@@ -104,6 +184,11 @@ async def knowledge_library():
 @router.post('/knowledge/extract')
 async def knowledge_extract(request: Request):
     return await invoke('knowledge', 'extract', await payload(request, 32768))
+
+
+@router.post('/knowledge/ask')
+async def knowledge_ask(request: Request):
+    return await invoke('knowledge', 'ask', await payload(request, 8192))
 
 
 @router.post('/knowledge/consult')
@@ -121,6 +206,18 @@ async def knowledge_collaborate(request: Request):
 async def knowledge_collaboration(identity: str, request: Request):
     from department_assistant import owner
     return await invoke('knowledge', 'collaboration', identity, owner(request))
+
+
+@router.get('/knowledge/expert-history')
+async def knowledge_expert_history(request: Request):
+    from department_assistant import owner
+    return await invoke('knowledge', 'collaboration_history', owner(request))
+
+
+@router.get('/knowledge/expert-history/{identity}')
+async def knowledge_expert_history_record(identity: str, request: Request):
+    from department_assistant import owner
+    return await invoke('knowledge', 'collaboration_history', owner(request), identity)
 
 
 @router.post('/knowledge/collaborations/{identity}/cancel')

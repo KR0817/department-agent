@@ -35,6 +35,112 @@ Use a Git clone. The prescription module deliberately checks that writable outpu
 | Department assistant | Choose a task, identify missing intake information, save/resume a local draft, select a public source and search explicitly saved cases | Account-scoped append-only drafts, stale-write protection, supplement provenance and links to the original workspaces |
 | React consultation | Enter source records, answer one missing-field question at a time, explicitly review and hand off to visit analysis | Real LangGraph conditional execution, shared versioned drafts/history, source attribution and session-safe cancellation |
 
+From the department assistant, open Outpatient Record Entry to read one TXT
+or a PNG/JPEG image locally. Review the nine visit fields against the
+extracted text, confirm the patient ID and save once. The same record then
+appears in the registered patient's chart, with the source file available
+for comparison. Selecting a file starts recognition immediately. Use invented
+records in the demo. See the [record intake contract](docs/Outpatient-Record-Intake.md).
+
+In the consultation composer, the plus button opens the file picker. On a
+personal workstation, start the loopback workbench with `--local-directory-intake`
+to also accept a folder path directly in the composer. Paste the absolute path,
+press Enter and select the record to review. The same send button works on touch
+screens. Directory listings and local paths stay out of saved task instructions.
+
+In the processing queue, choose a task state to find all matching clinical
+tasks, including older uploads. Enter a full or partial filename, or paste a
+complete hyphenated task UUID and press Enter to find that upload. Copying
+the full task ID line from the open review also works in automatic mode. To find
+a filename containing the UUID itself, choose the filename option. Choose the
+task ID option for older identifiers in other formats. Each search stays
+within the selected state. Clear it to return to that state's queue. Use
+Previous and Next to browse up to 100 matches per page.
+Compare upload times to distinguish same-name files. Select Show task IDs to
+see each full identifier, including for tasks uploaded at the same time. The
+opened review displays its upload time and identifier above the source actions.
+Changing the search, state or page keeps the open review and its
+unsaved edits in place. Within a clinical review task, use the field navigator to locate undecided fields,
+deferred decisions or unsaved edits across visit dates. You can keep typing
+while a field decision saves. The saved decision appears alongside your latest
+draft until you save again. An archived field's correction is read-only while
+its request is pending. If another reviewer starts archiving, refresh the task
+to compare your local draft with the saved field. Discard each local draft
+you have reviewed, then confirm to resume the remaining archive work. If
+another reviewer has replaced the archived field, start a fresh correction
+from the latest value after reviewing your old draft.
+
+Archiving checks every visit in the reviewed upload before writing its
+measurements. If a matched clinical encounter has a different patient,
+event or date, or is still open, the workbench pauses the review. Compare
+the original source with the clinical encounter. After the record is
+corrected, confirm and continue the saved plan. The progress count shows
+how many fields have already been written.
+
+In a patient's longitudinal record, a care draft keeps the version in which
+editing began. When the record changes, compare the draft with the latest
+values. Continue editing to retain independent changes, choose a value for
+each field changed differently by both reviewers, or discard the local draft.
+Save the resulting record explicitly to append the next version.
+
+In the follow-up Outbox, saving one card keeps the other cards' unsaved
+dates, statuses, messages and amendment reasons. You can leave the queue
+and return within the same signed-in session. If a card's version changes,
+compare its saved arrangement with your local draft before continuing.
+A completed visit retains its read-only queue entry. You can inspect and
+discard any remaining local proposal. Queue edits do not deliver messages.
+If several uploads contributed to one follow-up, choose the original by
+filename and task identifier in the Outbox or the patient record. Opening
+it takes you to that upload's review and original download.
+Both views show the originating visit date alongside the planned follow-up
+date. Rescheduling a follow-up preserves the date of its originating visit.
+Saving a pending-send arrangement checks the linked Task, its patient and
+the date of its originating encounter. Visits for the same patient on the
+same day can share one follow-up plan and retain each upload as a source.
+When a Task belongs to a different patient or visit, the workbench pauses
+archiving and the queue keeps the saved arrangement and any unsaved edits.
+After correcting the clinical record, refresh and confirm the action.
+A locally cancelled arrangement can return to pending-send while its
+verified clinical Task remains active.
+
+For a historical card with a confirmed wrong link, open “核对待办关联”.
+The read-only preview shows the patient and index day, the old and proposed
+Task IDs, the target status and its clinical window. Enter the reason and
+choose “确认更正关联” to replace the local link. Your message, planned date,
+saved status and source uploads remain on the card. A conflicting version
+requires a fresh preview. Each correction records both IDs, the signed-in
+reviewer, the time and the reason in the local audit.
+
+A completed clinical Task counts as a follow-up when its reviewed-visit output
+resolves to a finished encounter for the same patient, after the originating
+visit and inside the plan window. The workbench flags missing or conflicting
+evidence for review. Earlier completion entries keep their original audit
+history and show the result of the current evidence check.
+Archiving the visit appends its encounter reference to the Task's outputs.
+Existing scheduling identifiers and other outputs keep their values and
+order. A retry reuses the matching reviewed-visit reference.
+
+In Knowledge, paste a DOI
+resolver or PubMed article link to find its catalog entry within the selected
+disease. Title and bare identifier searches accept partial text. Browse all
+matches in pages of 30. Moving between pages keeps the selected source. Choose
+a searchable publication to limit Q&A to that source. A read-only entry can
+open its registered original and export its RIS citation when available, while
+preserving the current question and selection. Selected sources and the
+sources attached to an answer also support RIS export. In the department assistant, browse the public source
+library by category or search term, or paste a DOI resolver or PubMed article link
+to match its identifier within the selected category. Result cards show the
+available PMID and DOI for each publication. From any results page you can
+open a registered original or select an eligible publication for Q&A. A result
+outside Q&A retrieval shows whether its local full text can still be read or
+only abstract information is registered. After the last result, use Previous or
+Next to continue at the first title on the destination page.
+Returning to the assistant in the same session restores your search and page.
+In Prescriptions, open the
+inheritance workspace and expand the visit completeness table under source review. Each row shows its own
+eligible visits and the number with recorded information. The synthetic example
+links a missing value to its visit. See the [review tools specification](docs/Workbench-Review-Tools-Tech-Spec.md).
+
 Open `/#consultation` for the React/TypeScript workspace. Its frontend source lives
 in `frontend/` and communicates with the FastAPI backend through authenticated JSON
 APIs. `npm --prefix frontend run watch` rebuilds local assets during development;
@@ -58,7 +164,15 @@ continue through their existing workflows. Drafts preserve source text, suppleme
 observations, selected public-source ID and the last queried collection revision.
 The categories for classics and formula materials remain empty until corresponding
 authorized sources are connected; the public demo includes only its labeled fixture.
-No patient or draft text is automatically forwarded to public knowledge Q&A.
+In Department Knowledge Q&A, ask a general question directly. The workbench
+checks the local knowledge base first and shows the source for a matched answer.
+On a full-text workstation, a public question without a supported local answer
+can use Kimi 3.1. Its answer is labeled separately. On Windows, open API key
+settings on the assistant home or knowledge page to bind a key once for this machine
+and Windows user. Unbound deployments can supply `MOONSHOT_API_KEY`. The optional
+`DEPARTMENT_KIMI_MODEL` setting defaults to `kimi-k3.1-pro` for this workflow.
+No patient file, draft, local passage or conversation
+history is included in this fallback.
 Guided supplementation shows one unresolved field at a time and distinguishes
 recorded observations from unavailable information. Saved drafts have paginated
 revision history: preview and explicitly load an older version, then append a new
@@ -70,7 +184,7 @@ records the supplied reference archive, observed implementations and reuse decis
 
 The clinical schema currently defines 19 field types. Declaration of a field does not imply that a document contains it or that a model extracts it accurately. Clinical and prescription identity scopes remain separate. Follow-up messages are queued locally, not sent to patients. The risk and cohort examples are explicitly synthetic.
 
-The default clinical workflow accepts `SJD-SYNTHETIC` CSV examples through deterministic parsing. The clinical source also contains OCR, local-model and FHIR integration paths; those paths require separate configuration and validation. No diagnosis or prescription is automatically approved by the model.
+The default clinical workflow accepts `SJD-SYNTHETIC` CSV examples through deterministic parsing. If two records for the same visit, event and field disagree on the value or unit, the task shows the field and both original file line numbers. Select either line number to open that record in the source panel. From the focused record, press Tab and then Enter to return to the same button. Upload the corrected file for review. The clinical source also contains OCR, local-model and FHIR integration paths; those paths require separate configuration and validation. No diagnosis or prescription is automatically approved by the model.
 
 The prescription report and its report CSVs contain clearly labeled fictional display values and fictional document identifiers. The aggregate, clinical shell, exact-prescription and inheritance views reuse the existing renderers. The synthetic report is a functional demonstration, not a reproduction of private study results or a medical evidence review.
 
@@ -81,17 +195,19 @@ uv run --frozen python scripts/start.py --prepare-only
 uv run --frozen python scripts/check.py
 uv run --frozen python scripts/smoke_test.py
 uv run --frozen python scripts/release_check.py
-node --test tests/assistant_state.test.cjs tests/knowledge_state.test.cjs
+node --test tests/assistant_state.test.cjs tests/knowledge_state.test.cjs tests/clinical_review_navigation.test.cjs tests/outpatient_intake.test.cjs
 npm --prefix frontend test
 ```
 
 `check.py` runs the portable unit suites. `smoke_test.py` starts separate loopback services, checks the integrated synthetic workflows and stops only its owned processes. It never invokes a model. `release_check.py` inspects the Git index for prohibited files and known unsafe patterns without printing matched values. The scanner is one publication control; it cannot certify that arbitrary contributed data is anonymous.
 
+For a live inference check, run `uv run --frozen python scripts/check_kimi.py --port PORT` against an authorized full-text workbench configured for Kimi 3.1. This separate command submits one fixed public formula question with consent to use selected public excerpts. It checks the four expert role receipts and the provider-reported model. One run can make up to four Kimi API calls. Authentication failures end the check.
+
 The assistant state tests use no npm dependencies. Knowledge UI state tests use
 the locked frontend jsdom dependency; install frontend dependencies first with
 Node.js 24 or newer and `npm --prefix frontend ci --ignore-scripts`.
-Release 0.3.0 adds React, LangGraph, API consultation and expert collaboration.
-See [the release notes](docs/Release-v0.3.0.md), [project overview](docs/Project-Overview.md)
+Release 0.4.0 adds outpatient record filing, local-first department questions and workbench API key binding.
+See [the release notes](docs/Release-v0.4.0.md), [project overview](docs/Project-Overview.md)
 and [changelog](CHANGELOG.md).
 
 For the optional browser regression, start an isolated synthetic run on ports 18930/18931 and run `node scripts/ui_check.cjs` with Playwright available to Node and Microsoft Edge installed. `PLAYWRIGHT_MODULE` may point to an existing Playwright installation. `UI_CHECK_BASE`, `UI_CHECK_OUTPUT` and `UI_CHECK_CHANNEL` override the loopback URL, ignored evidence directory and browser channel. The check creates explicitly synthetic records and captures desktop, tablet and mobile screens. Use a dedicated run; never point it at a business deployment.
@@ -112,6 +228,11 @@ The original literature collection, PDFs, full-text XML, translations and frozen
 ```sh
 uv run --frozen python scripts/start.py --knowledge-mode fulltext --knowledge-root /path/to/validated/knowledge-project
 ```
+
+To run the engine in this checkout against a separate validated corpus, use
+`--knowledge-mode fulltext --knowledge-data-root /path/to/validated/knowledge-project`.
+The Windows API launcher accepts the same corpus path via `-KnowledgeDataRoot`.
+The knowledge page shows the active engine, index digest and source counts.
 
 See [knowledge/README.md](knowledge/README.md) for the existing index contract and transport requirements. This mode is optional and is not exercised by the offline demo checks. The existing real-model transport targets a local Docker setup; operating-system, model, GPU and image configuration must be verified separately. Model weights and Docker image archives are not in this repository.
 
@@ -136,6 +257,20 @@ agreement is not medical validation. Single-model API modes remain available.
 All Kimi 3.1 mode uses four API roles with separate consent for selected public
 literature excerpts and derived reports; patient records and whole-library data
 are excluded. Local source retrieval and human review remain in place.
+
+See [knowledge retrieval and expert review](docs/Knowledge-Optimization.md) for
+the offline evaluation commands and public passage scope, [reviewed herb and
+formula names](docs/Reviewed-Name-Spec.md) for alias matching, and [scan review
+and OCR evaluation](docs/Scan-Review-and-OCR-Benchmark.md) for page highlighting
+and the synthetic benchmark.
+
+The [workbench reliability update](docs/Workbench-Reliability-Tech-Spec.md) adds
+source-specific formula records, account-scoped expert history, evidence backfill,
+statement-level critical-report review and a comparison of two cohorts in the
+original prescription workspace. Open a saved collaboration to see each
+role's outcome, recorded start offset and elapsed time when available.
+A timed-out request can retain an unconfirmed delivery. Opening the record
+reads the saved response without triggering another model call.
 
 ## Repository layout
 

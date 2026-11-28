@@ -1,7 +1,7 @@
 # Department Agent project overview
 
-Version: 0.3.0
-Date: 2026-11-05
+Version: 0.4.0
+Date: 2026-11-28
 
 Department Agent brings clinical document review, departmental knowledge and
 MingYiRx prescription analysis into one authenticated workbench. It serves a
@@ -131,5 +131,5 @@ Intake, extraction and model-generated interpretations still require professiona
 review. Formal extraction/clinical-accuracy benchmarks, broader validated domain
 coverage and institution-specific production operations remain future work.
 
-See [release notes](Release-v0.3.0.md), [model setup](Model-Configuration.md),
+See [release notes](Release-v0.4.0.md), [model setup](Model-Configuration.md),
 [expert usage](Expert-Collaboration.md) and [all-Kimi verification](All-Kimi-Expert-Verification.md).

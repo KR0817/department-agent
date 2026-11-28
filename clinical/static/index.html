@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="/static/style.css">
   <link rel="stylesheet" href="/static/department.css">
   <script defer src="/static/department.js"></script>
+  <script defer src="/static/outpatient-intake.js"></script>
   <script defer src="/static/assistant.js"></script>
   <script type="module" src="/static/app.js"></script>
   <script type="module" src="/static/ui.js"></script>
@@ -142,7 +143,40 @@
             </details>
           </details>
         </section>
-        <section class="card"><h2>处理队列 <small id="count"></small></h2><div id="jobs"></div></section>
+        <section class="card">
+          <h2>处理队列 <small id="count"></small></h2>
+          <label id="queue_state_field" class="form-label" hidden>
+            <span>任务状态</span>
+            <select id="queue_state"><option value="">全部状态</option></select>
+          </label>
+          <form id="queue_search_form" role="search" aria-label="按文件名查找任务" autocomplete="off" hidden>
+            <label id="queue_search_mode_field" class="form-label" hidden>
+              <span>查找方式</span>
+              <select id="queue_search_mode">
+                <option value="auto">自动识别</option>
+                <option value="filename">按文件名</option>
+                <option value="job_id">按完整任务编号</option>
+              </select>
+            </label>
+            <label class="form-label" for="queue_filename">
+              <span id="queue_search_label">文件名</span>
+              <input id="queue_filename" type="search" placeholder="输入完整或部分文件名" enterkeyhint="search" spellcheck="false">
+            </label>
+            <div class="form-actions">
+              <button type="submit" class="primary">查找</button>
+              <button id="queue_search_clear" type="button" class="secondary">清除查询</button>
+            </div>
+            <p id="queue_search_scope" class="help" role="status" hidden></p>
+          </form>
+          <label class="check queue-id-toggle"><input id="queue_show_ids" type="checkbox" aria-controls="jobs"><span>显示任务编号</span></label>
+          <div id="jobs"></div>
+          <nav id="queue_pager" aria-label="处理队列分页" hidden>
+            <button id="queue_newer" class="secondary" type="button">上一页</button>
+            <span id="queue_page" role="status"></span>
+            <button id="queue_older" class="secondary" type="button">下一页</button>
+          </nav>
+          <p id="queue_feedback" class="help" role="status" hidden></p>
+        </section>
       </aside>
       <div>
         <div class="tabs" id="workbench_tabs" role="tablist" aria-label="科室资料工作台二级视图">
@@ -160,7 +194,7 @@
     </div>
   </main>
   <footer id="footer_note">本机处理 · 原文与更正历史保留 · 人工复核后归档</footer>
-  <footer>科室 Agent 0.3.0 · <a href="https://github.com/KR0817/department-agent/tree/v0.3.0" target="_blank" rel="noopener noreferrer">查看本版本源码 · AGPL-3.0-only</a></footer>
+  <footer>科室 Agent 0.4.0 · <a href="https://github.com/KR0817/department-agent/tree/v0.4.0" target="_blank" rel="noopener noreferrer">查看本版本源码 · AGPL-3.0-only</a></footer>
 </body>
 </html>
 

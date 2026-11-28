@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
+PUBLIC_ROUTING_CASES = 'knowledge/data/department_qa_routing_cases.json'
+# Pin the reviewed public questions and their expected sources across checkout line endings.
+PUBLIC_ROUTING_SHA256 = '5ba19ee4d484bda0f361ae629aa99b124b068af2caf456783e051f6babba1fbf'
 ROOT_FILES = {
     'AGENTS.md', 'MEMORY.md', 'Tech-Spec.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md',
     'README.md', 'README.zh-CN.md', 'SECURITY.md', 'CONTRIBUTING.md', 'CHANGELOG.md',
@@ -109,7 +113,8 @@ def path_rule(path: str) -> str | None:
         return 'unapproved_root'
     if parts[:2] == ('clinical', 'fixtures') and not _fixture_path(path):
         return 'unapproved_fixture'
-    if parts[:2] == ('knowledge', 'data') and path not in {'knowledge/data/demo.json', 'knowledge/data/corpus.json'} and not _fixture_path(path):
+    if parts[:2] == ('knowledge', 'data') and path not in {'knowledge/data/demo.json', 'knowledge/data/corpus.json',
+                                                          'knowledge/data/retrieval_questions.json', PUBLIC_ROUTING_CASES} and not _fixture_path(path):
         return 'unapproved_knowledge_data'
     if parts[:2] == ('prescription', 'data') and not _fixture_path(path):
         return 'unapproved_prescription_data'
@@ -145,12 +150,25 @@ def _text_findings(path: str, content: bytes) -> list[dict]:
         for rule, pattern in PATTERNS:
             if pattern.search(line):
                 findings.append({'path': path, 'line': number, 'rule': rule})
-    if path in {'knowledge/data/demo.json', 'knowledge/data/corpus.json'}:
+    if path == PUBLIC_ROUTING_CASES:
+        digest = hashlib.sha256(text.replace('\r\n', '\n').encode('utf-8')).hexdigest()
+        if digest != PUBLIC_ROUTING_SHA256:
+            findings.append({'path': path, 'line': None, 'rule': 'unreviewed_routing_case_data'})
+    if path in {'knowledge/data/demo.json', 'knowledge/data/corpus.json', 'knowledge/data/retrieval_questions.json'}:
         try:
             data = json.loads(text)
             valid = isinstance(data, dict)
             if path.endswith('/demo.json'):
                 valid = valid and data.get('schema') == 'synthetic-knowledge-demo-v1' and data.get('data_origin') == 'synthetic' and data.get('clinical_release') is False
+            elif path.endswith('/retrieval_questions.json'):
+                questions = data.get('questions') if valid else None
+                valid = (valid and set(data) == {'purpose', 'questions'} and isinstance(questions, list)
+                         and 1 <= len(questions) <= 100 and all(
+                             isinstance(q, dict) and set(q) == {'id', 'disease', 'question'}
+                             and q['disease'] in ('all', 'sjd', 'ra', 'gout') and isinstance(q['id'], str)
+                             and re.fullmatch(r'(all|sjd|ra|gout)-[0-9]{2}', q['id'])
+                             and isinstance(q['question'], str) and 1 <= len(q['question']) <= 160
+                             for q in questions))
             else:
                 valid = valid and data.get('sources') == [] and data.get('claims') == []
         except (ValueError, TypeError):

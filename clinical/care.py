@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import unicodedata
+from outbox import task_binding
 
 FORM_VERSION = 'followup-raw-v1'
 STATES = ('unreviewed', 'acknowledged', 'in_progress', 'reviewed')
@@ -214,21 +215,24 @@ def business_plans(patient_id, queue, tasks, as_of, fhir_id=None, sync_error=Non
         if row['patient_id'] != patient_id:
             continue
         task = authority.get(row['task_id'])
-        compatible = task and fhir_id and task.get('patient') == 'Patient/' + fhir_id
+        compatible = (task and fhir_id and task.get('patient') == 'Patient/' + fhir_id
+                      and task_binding(row, task) == 'verified')
         window = task.get('window') or {} if compatible else {}
         evidence = task.get('evidence', []) if compatible and task.get('completion_mode') == 'reviewed-visit-only' else []
+        needs_review = (row['status'] == 'completed' or (compatible and task['status'] == 'completed')) and not evidence
         plans.append({'id': row['id'], 'task_id': row['task_id'], 'due_date': row['due_date'],
                       'window_start': window.get('start', row['window_start']),
                       'window_end': window.get('end', row['window_end']),
                       'completed': bool(compatible and task['status'] == 'completed' and evidence),
                       'evidence': evidence, 'cancelled': row['status'] == 'cancelled' or bool(compatible and task['status'] in ('cancelled', 'entered-in-error')),
-                      'sync_error': sync_error or (None if compatible else 'Clinical plan not verified'),
+                      'sync_error': sync_error or ('Follow-up evidence not verified' if needs_review else
+                                                   None if compatible else 'Clinical plan not verified'),
                       'queue_status': row['status']})
     return summarize_plans(plans, as_of)
 
 
-def timeline(visits, history):
-    events = []
+def timeline(visits, history, outpatient=()):
+    events = list(outpatient)
     for visit in visits:
         events.append({'id': visit.get('event_id') or visit.get('id'), 'date': visit['date'],
                        'kind': 'visit', 'facts': [f for f in visit.get('facts', []) if f.get('current') is not False],

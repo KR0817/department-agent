@@ -1,17 +1,30 @@
 const $ = id => document.getElementById(id);
-const states = {queued:'排队中',reading:'正在读取 / OCR',extracting:'正在生成候选',review:'待核对归档',blocked:'需要处理',failed:'提取失败，可重试',publishing:'正在归档',partial:'部分归档，待继续',published:'已归档'};
+const states = {queued:'排队中',reading:'正在读取 / OCR',extracting:'正在生成候选',review:'待核对归档',blocked:'需要处理',failed:'提取失败，可重试',publishing:'正在归档',partial:'归档暂停，待继续',published:'已归档'};
 const actions = {accept:'接受原值',modify:'修改后接受',reject:'拒绝',defer:'暂缓'};
 const drafts = new Map();
 let consultationUI=null;
-let selected=null, tab='job', signature='', fields={}, busy=false, demo=false;
+let selected=null, tab='job', signature='', fields={}, pendingReviewWrite=null, demo=false;
+let detailRequest=0;
+const queuePageSize=100;
+let queueCursors=[''], queueNext='', queueSignature='', queueRequest=0, queueLoading='', queueState='';
+let queueSearch=null, pendingQueueSearch=null;
+const queueIdPrefix='任务编号 ';
+const queueUuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 let currentUser=null, setupRequired=false, documentMode='synthetic', sessionVersion=0;
+let outpatientIntakeAvailable=false,localDirectoryIntakeAvailable=false,canManageApiBindings=false;
+let preparedExportsAvailable=false;
 let uploadBatch=[], uploading=false, uploadRun=0, uploadController=null;
 let uploadPatient=null, registryPatients=[], registryRequest=0, registryLoaded=false, patientCreating=false;
 let overviewSource='registry', registryQuery='';
 const clinicalSections={medications:'用药记录',inpatient_exams:'住院主要检查',infection_status:'感染状况',comorbidities:'基础病',baseline_exams:'重要基础检查'};
 const attentionLabels={red:'优先核实',orange:'重点复核',yellow:'关注变化',gray:'资料待核对'};
-const careDrafts=new Map();
+const careDrafts=new Map(),pendingCareWrites=new Map();
+const outboxDrafts=new Map(),outboxWrites=new Map();
+let outboxRead=0;
 const careStates={unreviewed:'待核实',acknowledged:'已阅',in_progress:'处理中',reviewed:'完成复核'};
+const careDisposition={confirmed:'确认记录',already_managed:'已有处置依据',not_applicable:'核实为不适用',needs_followup:'需要继续跟进'};
+const careSources={clinician_record:'医务记录',patient_report:'患者报告',unknown:'待核实'};
+const careEventStates={unknown:'未知',current:'记录为在用',stopped:'记录为停用',active:'事件进行中',resolved:'有结束依据'};
 const planStates={overdue:'已逾期',in_window:'窗口内',upcoming:'未到期',completed:'本轮已完成',cancelled:'计划已取消',unknown:'计划待明确'};
 const careCategories={medication:'用药',infection:'感染',hospital:'住院',other:'其他病程'};
 const tabs=['job','patients','tasks','outbox','admin'];
@@ -28,6 +41,7 @@ const auditActions={account_initialized:'创建首位管理员',signed_in:'登�
   read_source:'读取原始资料',extract_local:'本机提取信息',candidate_ready:'生成待复核信息',extraction_failed:'信息提取失败',
   human_reviewed:'完成人工复核',published:'完成归档',publication_failed:'归档失败',retry_requested:'申请重新提取',followup_completed:'完成访视待办'};
 const errorMessages={
+  historical_source_changed:'当前文献库无法核验这条协作记录的来源，详情和下载暂不可用。请核对原文版本和引用段落的授权，恢复后可重新核验此记录。',
   'Care follow-up requires an in-progress state and next date':'需要继续跟进的事项请选择“处理中”，并填写跟进日期。',
   'Select or register a patient before uploading':'请先选择已有患者或新建患者，再上传资料。',
   'Selected patient was not found in the business registry':'未找到所选业务患者，请刷新患者名单后重新选择。',
@@ -90,6 +104,17 @@ const errorMessages={
   'Revision changed':'记录已有新版本，请刷新后再修改。',
   'Completed follow-up items are read-only':'已完成访视的随访安排保留为只读。',
   'A reviewed clinical Task is required before pending_send':'请先复核并归档资料，关联访视待办后再设为待发送。',
+  'Clinical follow-up Task is cancelled':'临床待办已取消，不能设为待发送。',
+  'Clinical follow-up Task is not active':'临床待办当前状态不支持待发送。',
+  'Clinical Task does not match the reviewed follow-up obligation':'随访待办与本次复核不一致。请核对待办所属患者和起始就诊，修正后继续归档。',
+  'Clinical follow-up Task sources could not be verified':'暂时无法读取随访待办的患者或起始就诊。请在临床记录可用后继续归档。',
+  'Clinical follow-up Task does not match this patient and index visit':'临床待办与本项安排的患者或起始就诊不一致，请核对关联后再设为待发送。',
+  'Clinical follow-up Task could not be verified':'临床待办状态尚未核实，请刷新队列后再设为待发送。',
+  'Only a confirmed mismatched Task link can be corrected':'当前未确认关联有误，请刷新队列核对。',
+  'No unique replacement clinical Task was found':'未找到唯一匹配的临床待办，请核对患者和来源就诊日期。',
+  'Replacement clinical Task is not eligible':'候选待办的状态、版本或访视窗口不符合更正条件。',
+  'Replacement clinical Task changed; preview again':'候选待办已变化，请重新核对关联。',
+  'Invalid Task link correction':'更正关联的信息无效，请重新核对关联。',
   'Status must be draft, pending_send or cancelled':'请选择草稿、待发送或已取消状态。',
   'Expected revision, due_date, message, status and reason':'请完整填写计划日期、消息草稿、状态和修改原因。',
   'Revision is invalid':'记录版本无效，请刷新后重试。',
@@ -104,11 +129,13 @@ const errorMessages={
   'Follow-up obligation is already linked to a different clinical Task':'该随访安排已关联其他访视待办，请核对关联关系。',
   'Clinical Task window changed; explicit reconciliation required':'访视窗口已变更，请先核对排程。',
   'Existing follow-up window differs; explicit rescheduling required':'已有随访窗口与本次安排不同，请先核对并调整排程。',
+  'Existing clinical Task outputs are not a list; review the Task before retrying':'临床待办已有的输出格式异常。请核对原记录，修正后再继续归档。',
   'Clinical transaction incomplete':'临床记录尚未全部归档，请查看已完成项后重试。',
   'Clinical transaction has no durable receipt':'尚未取得完整归档回执，请保留资料并重试。',
   'Archive receipt does not match the reviewed fact':'归档回执与复核内容不一致，请核对记录。',
   'Existing event has a conflicting value; explicit correction workflow required':'同一事件已有不同数值，请使用更正流程。',
   'Existing observation has inconsistent identity bindings':'已有字段的患者或事件关联不一致，请核对来源。',
+  'Returned Encounter does not match the reviewed visit':'就诊记录与本次复核不一致。请核对原记录的患者、日期、事件标识和就诊状态，修正后继续归档。',
   'Correction target does not match the patient, event and field':'待更正记录与当前患者、事件或字段不匹配。',
   'Correction target was already superseded; reload current history':'该记录已有更新版本，请刷新更正历史。',
   'Follow-up completion requires a confirmed, in-window reviewed visit; manual completion is disabled':'请归档随访窗口内已复核的后续就诊资料，系统将据此完成访视待办。',
@@ -139,6 +166,10 @@ const errorMessages={
   'CSV identity is missing or ambiguous':'CSV 中的患者编号或姓名缺失或不一致，请核对。',
   'CSV requires one physical line per record and an explicit name':'CSV 每条记录须占一行，并提供明确姓名。',
   'Database snapshot failed integrity validation':'数据库快照完整性检查未通过，暂未提供下载。',
+  'Outpatient original content digest mismatch':'门诊原件与上传时的校验值不一致。请核对原件后重试。',
+  'Outpatient preview source missing':'门诊录入预览缺少对应原件。请核对资料后重试。',
+  'Outpatient note binding mismatch':'门诊记录与来源预览的关联不一致。请核对资料后重试。',
+  'Outpatient snapshot tables could not be verified':'门诊记录的数据表未通过校验，请联系本机管理员。',
   'Clinical resource export unavailable; no partial archive is offered':'临床资料暂时无法完整导出，请稍后重试。',
   'Unexpected source identifier; archive refused':'原始资料标识异常，暂未生成资料包。',
   'Source integrity mismatch; archive refused':'原始资料完整性检查未通过，暂未生成资料包。',
@@ -167,10 +198,16 @@ const departmentErrors={
   NOT_FOUND:'未找到请求的内容，请刷新后重试。'
 };
 
+const csvConflictPattern=/^CSV conflict for field ([a-z][a-z0-9_]*) on lines ([1-9]\d*) and ([1-9]\d*)$/;
 function errorInfo(value,status=0) {
   if(value?.localized) return {message:value.message,technical:value.technical||''};
   const raw=typeof value==='string'?value:String(value?.message||'');
   let message=errorMessages[raw];
+  const csvConflict=csvConflictPattern.exec(raw);
+  if(csvConflict){
+    const [,code,first,second]=csvConflict;
+    message='CSV 原文件第 '+first+' 行与第 '+second+' 行的“'+fieldName(code)+'”记录不一致。请核对这两行的值和单位，修正后重新上传。';
+  }
   if(!message && /^Care /.test(raw))message=status===409?'记录或来源版本已变化，请刷新后核对；当前输入已保留。':status===404?'未找到对应患者或记录，请刷新重试。':'请核对日期、必填内容、缺失原因及本患者的来源依据后重新提交。';
   if(!message && /Failed to fetch|NetworkError|fetch failed|Network request failed|Load failed/i.test(raw)) message='无法连接本机工作台，请检查服务是否运行后重试。';
   if(!message && /timed? ?out|timeout|AbortError/i.test(raw)) message='处理超时，请稍后查看任务状态或重试。';
@@ -195,10 +232,10 @@ function feedbackError(target,value,suffix='',prefix='') {
   const info=errorInfo(value);target.replaceChildren(el('span',prefix+info.message+suffix));
   if(info.technical) target.append(traceDetails('技术详情（原始信息）',info.technical));
 }
-function eventLabel(value) {
-  const known={morning:'上午就诊',evening:'晚间就诊',afternoon:'下午就诊',followup:'后续访视'};
+const eventNames=new Map([['morning','上午就诊'],['evening','晚间就诊'],['afternoon','下午就诊'],['followup','后续访视']]);
+function eventLabel(value,name=eventNames.get(value)||'来源事件') {
   const wrapper=el('div',undefined,'event-label');
-  wrapper.append(el('span','事件：'+(known[value]||'来源事件')));
+  wrapper.append(el('span','事件：'+name));
   if(value) wrapper.append(traceDetails('查看事件标识',value));return wrapper;
 }
 
@@ -208,13 +245,15 @@ function el(tag,text,cls) {
   if(cls) node.className=cls;
   return node;
 }
-async function api(path,body,signal) {
+async function api(path,body,signal,responseType='json') {
   const requestSession=sessionVersion;
   let response;
   try {response=await fetch('/api/'+path,{method:body===undefined?'GET':'POST',
     headers:body instanceof FormData || body===undefined?{}:{'Content-Type':'application/json'},
-    body:body===undefined?undefined:body instanceof FormData?body:JSON.stringify(body),signal});}
+    body:body===undefined?undefined:body instanceof FormData?body:JSON.stringify(body),signal,
+    ...(responseType==='attachment'?{cache:'no-store',mode:'same-origin',redirect:'error'}:{})});}
   catch(exception) {throw localizedError(exception);}
+  if(responseType==='attachment'&&response.ok)return response;
   let value;
   try {value=await response.json();}
   catch {throw localizedError('服务响应无法读取，请稍后重试。',response.status);}
@@ -252,9 +291,15 @@ function error(target,value,prefix='') {
   const notice=el('div',undefined,'error');feedbackError(notice,value,'',prefix);
   notice.setAttribute('role','alert');
   target.append(notice);
+  return notice;
 }
 function draftKey(job,field) { return job+':'+field; }
 function hasDrafts(job) { return [...drafts.keys()].some(key=>key.startsWith(job+':')); }
+function setReviewWrite(write) {
+  pendingReviewWrite=write;
+  for(const control of $('content').querySelectorAll('.field-review, .local-review-draft'))control.dispatchEvent(new Event('reviewwritechange'));
+  $('reviewed')?.dispatchEvent(new Event('change'));
+}
 function frozen(job) { return ['publishing','partial'].includes(job.publication?.state); }
 function archived(field) { return field.archive?.state==='archived' && Number(field.archive.revision||0)>=Number(field.decision?.revision||0); }
 function pendingCorrection(field) { return Boolean(field.decision?.correction_of) && !archived(field); }
@@ -265,31 +310,161 @@ function timeLabel(value) {
   const date=new Date(value);
   return Number.isNaN(date.getTime())?value:date.toLocaleString('zh-CN',{hour12:false});
 }
+function jobUploadTime(value,line=el('small',undefined,'job-upload-time')) {
+  const stamp=String(value??'').trim();
+  if(line.dataset.created===stamp)return line;
+  line.dataset.created=stamp;
+  line.textContent='上传时间未记录';
+  if(!stamp)return line;
+  line.textContent='上传时间无法识别';
+  const parts=/^(\d{4}-\d{2}-\d{2})(?:[T ]((?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?)(Z|[+-]\d{2}:\d{2})?)?$/.exec(stamp);
+  if(!parts)return line;
+  const [,day,clock,zone]=parts,calendar=new Date(day+'T00:00:00Z');
+  if(!Number.isFinite(calendar.getTime())||calendar.toISOString().slice(0,10)!==day)return line;
+  const iso=clock?day+'T'+clock+(zone||''):day;
+  if(zone&&!Number.isFinite(Date.parse(iso)))return line;
+  const display=zone?timeLabel(iso):clock?day+' '+clock+'（时区未记录）':day+'（时刻未记录）';
+  const time=el('time',display);
+  time.dateTime=iso.replace(/(\.\d{3})\d+/,'$1');
+  time.title=stamp;
+  line.replaceChildren('上传时间 ',time);
+  return line;
+}
+function jobIdentifier(id) {
+  return el('code',queueIdPrefix+id,'queue-job-id');
+}
 function label(text,control,cls) {
   const wrapper=el('label',undefined,cls||'form-label');
   wrapper.append(el('span',text),control);
   return wrapper;
 }
-async function list(refreshDetail=true) {
-  if(!currentUser) return;
-  const version=sessionVersion;
-  try {
-    const jobs=await api('jobs');
-    if(!currentUser||version!==sessionVersion) return;
-    $('count').textContent=jobs.length;
-    const box=$('jobs'); box.replaceChildren();
-    for(const job of jobs) {
+function renderQueue(results,cursors,paging) {
+  const jobs=results.slice(0,queuePageSize),box=$('jobs'),nav=$('queue_pager');
+  queueCursors=cursors;
+  queueNext=results.length>queuePageSize?jobs[jobs.length-1].id:'';
+  $('count').textContent='本页 '+jobs.length+' 项';
+  const pageLabel='第 '+cursors.length+' 页';
+  if($('queue_page').textContent!==pageLabel)$('queue_page').textContent=pageLabel;
+  const pagerFocus=nav.contains(document.activeElement)?document.activeElement:null;
+  $('queue_newer').disabled=cursors.length===1;
+  $('queue_older').disabled=!queueNext;
+  nav.hidden=cursors.length===1&&!queueNext;
+  if(!nav.hidden&&pagerFocus?.disabled)($('queue_newer').disabled?$('queue_older'):$('queue_newer')).focus();
+
+  const snapshot=JSON.stringify([selected,jobs.map(job=>[job.id,job.filename,job.state,job.created])]);
+  if(paging||snapshot!==queueSignature){
+    queueSignature=snapshot;
+    const top=box.scrollTop,focused=box.contains(document.activeElement)?document.activeElement.dataset.jobId:null;
+    const fragment=document.createDocumentFragment();
+    let restore;
+    for(const job of jobs){
       const button=el('button',undefined,'job'+(job.id===selected?' active':''));
-      button.type='button';button.dataset.state=job.state;
-      button.append(el('span',job.filename),el('small',states[job.state]||job.state));
+      button.type='button';button.dataset.state=job.state;button.dataset.jobId=job.id;
+      const identifier=jobIdentifier(job.id);
+      identifier.hidden=!$('queue_show_ids').checked;
+      button.append(el('span',job.filename),el('small',states[job.state]||job.state),jobUploadTime(job.created),identifier);
       if(job.id===selected) button.setAttribute('aria-current','true');
       button.onclick=()=>{selected=job.id;signature='';show('job');};
-      box.append(button);
+      if(job.id===focused)restore=button;
+      fragment.append(button);
     }
-    if(!jobs.length) box.append(el('p','上传资料后，处理进度会显示在这里。','help'));
-    if(refreshDetail && selected && tab==='job') await detail();
-  } catch(exception) {if(currentUser&&version===sessionVersion) feedbackError($('upload_status'),exception);}
+    if(!jobs.length){
+      let empty=queueState?'当前没有“'+states[queueState]+'”状态的任务。':'上传资料后，处理进度会显示在这里。';
+      if(queueSearch?.key==='job_id')empty=queueState?'当前任务状态下没有这个编号的任务。':'没有找到这个编号的任务。';
+      if(queueSearch?.key==='filename')empty=queueState?'当前任务状态下没有匹配的文件名。':'没有找到匹配的文件名。';
+      fragment.append(el('p',cursors.length===1?empty:'本页暂无任务，可返回上一页。','help'));
+    }
+    box.replaceChildren(fragment);
+    box.scrollTop=paging?0:top;
+    if(!paging&&restore)restore.focus({preventScroll:true});
+  }
 }
+async function list(refreshDetail=true,cursors=queueCursors,requestedState) {
+  const filtering=requestedState!==undefined,paging=cursors!==queueCursors;
+  if(!currentUser||(!filtering&&queueLoading&&(queueLoading!=='refresh'||!paging)))return;
+  const state=filtering?requestedState:queueState;
+  const search=filtering?pendingQueueSearch:queueSearch;
+  const version=sessionVersion,request=++queueRequest,before=cursors.at(-1);
+  const current=()=>Boolean(currentUser)&&version===sessionVersion&&request===queueRequest;
+  queueLoading=filtering?'filter':paging?'page':'refresh';
+  const feedback=$('queue_feedback');
+  if(paging)$('queue_pager').setAttribute('aria-busy','true');
+  if(filtering){
+    $('jobs').setAttribute('aria-busy','true');
+    feedback.textContent='正在筛选任务…';feedback.hidden=false;
+  }
+  try {
+    const params={limit:queuePageSize+1};
+    if(before)params.before=before;
+    if(state)params.state=state;
+    const results=search
+      ?await api('jobs/search',{...params,[search.key]:search.value})
+      :await api('jobs?'+new URLSearchParams(params));
+    if(!current())return;
+    if(state&&results.some(job=>job.state!==state))throw new Error('服务返回的任务状态与筛选条件不符。');
+    if(search?.key==='job_id'&&(results.length>1||results.some(job=>
+      job.id!==search.value&&!(queueUuid.test(search.value)&&job.id===search.value.toLowerCase())))){
+      throw new Error('服务返回的任务编号与查询不符。');
+    }
+    queueState=state;
+    if(queueSearch!==search){
+      queueSearch=search;
+      const scope=$('queue_search_scope');
+      scope.textContent=search?(search.key==='job_id'?'任务编号为“':'文件名包含“')+search.value+'”':'';
+      scope.hidden=!search;
+    }
+    renderQueue(results,cursors,paging);
+    feedback.hidden=true;
+    if(refreshDetail && selected && tab==='job') await detail();
+  } catch(exception) {
+    if(current()){
+      if(filtering){
+        $('queue_state').value=queueState;
+        pendingQueueSearch=queueSearch;
+      }
+      feedback.hidden=false;
+      feedbackError(feedback,exception,'',filtering?'筛选失败，已保留原队列。':paging?'翻页失败，当前页已保留。':'队列刷新失败。');
+    }
+  } finally {
+    if(current()){queueLoading='';$('queue_pager').removeAttribute('aria-busy');$('jobs').removeAttribute('aria-busy');}
+  }
+}
+$('queue_state').onchange=event=>void list(false,[''],event.target.value);
+$('queue_show_ids').onchange=event=>{
+  for(const identifier of $('jobs').querySelectorAll('.queue-job-id'))identifier.hidden=!event.target.checked;
+};
+function updateQueueSearchInput(){
+  const mode=$('queue_search_mode_field').hidden?'filename':$('queue_search_mode').value;
+  const label=mode==='auto'?'文件名或任务编号':mode==='job_id'?'完整任务编号':'文件名';
+  $('queue_search_label').textContent=label;
+  const input=$('queue_filename');
+  input.placeholder=mode==='filename'?'输入完整或部分文件名':mode==='job_id'?'输入完整任务编号':'输入文件名或完整任务编号';
+  input.setCustomValidity('');
+}
+$('queue_search_mode').onchange=updateQueueSearchInput;
+$('queue_search_form').onsubmit=event=>{
+  event.preventDefault();
+  const input=$('queue_filename'),typed=input.value.trim();
+  const mode=$('queue_search_mode_field').hidden?'filename':$('queue_search_mode').value;
+  const candidate=typed.startsWith(queueIdPrefix)?typed.slice(queueIdPrefix.length):typed;
+  const autoId=mode==='auto'&&queueUuid.test(candidate);
+  const byId=mode==='job_id'||autoId, value=autoId?candidate:typed;
+  if([...value].length>(byId?128:120)){
+    input.setCustomValidity(byId?'任务编号最多可输入 128 个字符。':'文件名最多可输入 120 个字符。');input.reportValidity();return;
+  }
+  pendingQueueSearch=value?{key:byId?'job_id':'filename',value}:null;
+  void list(false,[''],$('queue_state').value);
+};
+$('queue_filename').oninput=event=>event.target.setCustomValidity('');
+$('queue_search_clear').onclick=()=>{
+  const input=$('queue_filename');
+  input.value='';input.setCustomValidity('');
+  pendingQueueSearch=null;
+  void list(false,[''],$('queue_state').value);
+  input.focus();
+};
+$('queue_newer').onclick=()=>{if(queueCursors.length>1)void list(false,queueCursors.slice(0,-1));};
+$('queue_older').onclick=()=>{if(queueNext)void list(false,[...queueCursors,queueNext]);};
 function renderHistory(job) {
   const history=job.history||[], publications=job.publication_history||[];
   if(!history.length && !publications.length) return null;
@@ -320,12 +495,112 @@ function updateDirtyNotice(jobId) {
   const notice=$('draft_notice');
   if(!notice) return;
   notice.hidden=!hasDrafts(jobId);
-  notice.textContent='存在未保存的处理决定。请先保存或撤销，再统一确认归档。';
+  notice.textContent=$('content').querySelector('.local-review-draft')?
+    '有字段已暂停编辑。请在对应字段查看未保存的本地草稿，可逐项放弃。':'存在未保存的处理决定。请先保存或撤销，再统一确认归档。';
   if($('archive_button') && hasDrafts(jobId)) $('archive_button').disabled=true;
+  $('review_field_nav')?.dispatchEvent(new Event('draftchange'));
 }
-function reviewFieldCard(job,field) {
+function fieldNavigator(job,cards,previous) {
+  const nav=el('section',undefined,'source-panel'), title=el('h3','复核字段定位');
+  nav.id='review_field_nav';nav.dataset.jobId=job.id;
+  title.id='review_field_nav_title';nav.setAttribute('aria-labelledby',title.id);
+  const filter=el('select'), picker=el('select'), jump=el('button','定位到字段','secondary');
+  filter.id='review_field_filter';picker.id='review_field_picker';jump.type='button';jump.id='review_field_jump';
+  const scopes={all:'全部字段',undecided:'尚无逐项决定',defer:'已暂缓',draft:'有未保存输入'};
+  for(const [value,name] of Object.entries(scopes))filter.add(new Option(name,value));
+  filter.value=previous?.filter||'all';
+  const selectors=el('div',undefined,'value-unit'),status=el('p','','help');
+  selectors.append(label('定位范围',filter),label('日期、事件与字段',picker));status.setAttribute('role','status');
+  nav.append(title,selectors,status,jump);
+  const steps=el('div',undefined,'form-actions review-field-steps');
+  const before=el('button','上一项','secondary'),after=el('button','下一项','secondary'),back=el('button','返回字段定位','text-button');
+  for(const button of [before,after,back])button.type='button';
+  before.title='字段获得焦点时按左方向键';after.title='字段获得焦点时按右方向键';
+  steps.append(before,after,back);
+  function updateSteps() {
+    before.disabled=picker.selectedIndex===0;after.disabled=picker.selectedIndex===picker.length-1;
+  }
+  function locate(focus=true) {
+    const card=cards.get(picker.value);
+    if(!card)return;
+    updateSteps();
+    card.querySelector('.field-heading').after(steps);
+    if(focus)card.focus();
+  }
+  function move(offset) {
+    const index=picker.selectedIndex+offset;
+    if(index<0||index>=picker.length)return;
+    picker.selectedIndex=index;locate();
+  }
+  before.onclick=()=>move(-1);after.onclick=()=>move(1);back.onclick=()=>picker.focus();
+  jump.onclick=()=>locate();
+  let shownIds=[];
+  function populate(preferred=picker.value) {
+    const eligible=job.fields.filter(field=>{
+      if(filter.value==='draft')return drafts.has(draftKey(job.id,field.id));
+      if(filter.value==='undecided')return !field.decision&&!archived(field)&&!job.legacy_read_only&&!frozen(job);
+      if(filter.value==='defer')return field.decision?.action==='defer';
+      return true;
+    });
+    const ids=eligible.map(field=>field.id);
+    if(ids.length!==shownIds.length||ids.some((id,i)=>id!==shownIds[i])) {
+      picker.replaceChildren(...eligible.map(field=>new Option(cards.get(field.id).getAttribute('aria-label'),field.id)));
+      if(ids.includes(preferred))picker.value=preferred;
+      shownIds=ids;
+    }
+    const message=ids.length?'此范围共 '+ids.length+' 项。':'此范围内没有字段。';
+    if(status.textContent!==message)status.textContent=message;
+    picker.disabled=jump.disabled=!ids.length;
+    if(steps.isConnected) {
+      if(steps.parentElement.dataset.fieldId===picker.value)updateSteps();
+      else steps.remove();
+    }
+  }
+  filter.onchange=()=>{steps.remove();populate();};
+  picker.onchange=()=>steps.remove();
+  nav.addEventListener('draftchange',()=>populate());
+  populate(previous?.field);
+  if(previous?.positioned&&picker.value===previous.field)locate(false);
+  for(const card of cards.values()) {
+    card.tabIndex=-1;
+    card.setAttribute('aria-keyshortcuts','ArrowLeft ArrowRight');
+    card.onkeydown=event=>{
+      if(event.target!==card||steps.parentElement!==card||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return;
+      if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();move(event.key==='ArrowLeft'?-1:1);}
+    };
+  }
+  return nav;
+}
+function lockedReviewDraft(job,field,draft) {
+  const key=draftKey(job.id,field.id), panel=el('aside',undefined,'local-review-draft');
+  panel.append(el('h5','未保存的本地草稿'));
+  const values=el('dl');
+  function row(name,value) {
+    values.append(el('dt',name),el('dd',value===''||value==null?'（空）':value));
+  }
+  row('处理决定',draft.mode==='correction'?'更正已归档值':actions[draft.action]);
+  if(draft.action==='modify') {
+    row('确认值',draft.value);row('单位',draft.unit);row('原文摘录',draft.quote);
+  }
+  if(['modify','reject','defer'].includes(draft.action))row('处理原因',draft.reason);
+  const discard=el('button','放弃此字段草稿','text-button');
+  discard.type='button';
+  const sync=()=>{discard.disabled=pendingReviewWrite?.fieldKey===key;};
+  panel.addEventListener('reviewwritechange',sync);sync();
+  discard.onclick=async()=>{
+    if(!panel.isConnected||selected!==job.id||drafts.get(key)!==draft||pendingReviewWrite?.fieldKey===key)return;
+    drafts.delete(key);
+    await detail(true,job);
+    const fieldCard=[...$('content').querySelectorAll('.field-card')].find(card=>card.dataset.fieldId===field.id);
+    if(selected===job.id)fieldCard?.focus({preventScroll:true});
+  };
+  panel.append(values,discard);
+  return panel;
+}
+function reviewFieldCard(job,field,visitLabel) {
   const original=field.original, decision=field.decision, card=el('article',undefined,'field-card');
   card.dataset.fieldId=field.id;
+  card.setAttribute('aria-label',visitLabel+' · '+fieldName(original.code));
   const top=el('div',undefined,'field-heading');
   top.append(el('h4',fieldName(original.code)));
   const status=archived(field)?'已归档':pendingCorrection(field)?'更正待归档':decision?actions[decision.action]:'默认接受';
@@ -346,30 +621,30 @@ function reviewFieldCard(job,field) {
     card.append(saved);
   }
   if(field.archive?.state==='failed') error(card,field.archive.error||'等待重试','该项归档失败：');
-  if(job.legacy_read_only) {
-    card.append(el('p','历史归档记录保留为只读；本轮逐字段复核记录从新任务开始。','help'));
+  const key=draftKey(job.id,field.id), draft=drafts.get(key), correction=draft?.mode==='correction';
+  let lockedReason='';
+  if(job.legacy_read_only)lockedReason='历史归档记录保留为只读；本轮逐字段复核记录从新任务开始。';
+  else if(frozen(job))lockedReason='本次归档计划已冻结。继续完成归档后可进行后续复核或更正。';
+  else if(pendingCorrection(field))lockedReason='本次更正已保存，等待归档。归档成功后可再次更正。';
+  else if(correction&&(draft.baseArchive?.observation!==field.archive?.observation||draft.baseArchive?.revision!==field.archive?.revision))
+    lockedReason='此草稿依据的归档版本已更新。请核对最新保存值，再决定是否重新发起更正。';
+  else if(archived(field)&&draft&&!correction)lockedReason='此字段已归档。核对并放弃原草稿后，可发起更正。';
+  if(lockedReason) {
+    card.append(el('p',lockedReason,'help'));
+    if(draft)card.append(lockedReviewDraft(job,field,draft));
     return card;
   }
-  if(frozen(job)) {
-    card.append(el('p','本次归档计划已冻结。继续完成归档后可进行后续复核或更正。','help'));
-    return card;
-  }
-  if(pendingCorrection(field)) {
-    card.append(el('p','本次更正已保存，等待归档。归档成功后可再次更正。','help'));
-    return card;
-  }
-  const key=draftKey(job.id,field.id);
-  if(archived(field) && !drafts.has(key)) {
-    const correction=el('button','更正已归档值','secondary');
-    correction.type='button';
-    correction.onclick=()=>{
-      drafts.set(key,{mode:'correction',action:'modify',value:decision?.value??original.value,
+  if(archived(field) && !draft) {
+    const start=el('button','更正已归档值','secondary');
+    start.type='button';
+    start.onclick=()=>{
+      if(!card.isConnected||selected!==job.id)return;
+      drafts.set(key,{mode:'correction',action:'modify',baseArchive:field.archive,value:decision?.value??original.value,
         unit:decision?.unit??original.unit,quote:decision?.quote??original.quote,reason:''});
       signature=''; detail(true);
     };
-    card.append(correction); return card;
+    card.append(start); return card;
   }
-  const draft=drafts.get(key), correction=draft?.mode==='correction';
   const form=el('form',undefined,'field-review'), group=el('div',undefined,'decision-buttons');
   let action=draft?.action||decision?.action||'accept';
   group.setAttribute('role','group');group.setAttribute('aria-label',fieldName(original.code)+'的处理决定');
@@ -381,6 +656,7 @@ function reviewFieldCard(job,field) {
       const button=el('button',name==='accept'&&!decision?'默认接受':text,'decision-button');
       button.type='button';button.dataset.action=name;
       button.onclick=()=>{
+        if(!form.isConnected||selected!==job.id)return;
         if(action===name&&(name==='accept'||drafts.has(key))) return;
         action=name;
         if(name==='accept'&&!decision) drafts.delete(key); else capture();
@@ -400,38 +676,59 @@ function reviewFieldCard(job,field) {
   const quote=el('textarea');quote.rows=3;quote.value=draft?.quote??decision?.quote??original.quote??'';
   edit.append(pair,label('支持修改的原文摘录',quote),el('p','逐字粘贴本份资料中的依据，数值与单位须受该段原文支持。','help'));
   const reason=el('textarea');reason.rows=2;reason.value=draft?.reason??(correction?'':decision?.reason)??'';
+  value.name='value';unit.name='unit';quote.name='quote';reason.name='reason';
   const reasonLabel=label('处理原因',reason), buttons=el('div',undefined,'form-actions');
   const save=el('button',correction?'保存更正，待归档':'保存字段决定','secondary');save.type='submit';
   const cancel=el('button','撤销未保存输入','text-button');cancel.type='button';
-  cancel.onclick=()=>{drafts.delete(key);signature='';detail(true);};
+  cancel.onclick=()=>{if(form.isConnected&&selected===job.id&&!cancel.disabled){drafts.delete(key);signature='';detail(true);}};
   buttons.append(save,cancel);
   const feedback=el('div','','form-feedback');feedback.setAttribute('role','status');
   form.append(edit,reasonLabel,buttons,feedback);
   function capture() {
-    drafts.set(key,{mode:correction?'correction':'review',action,value:value.value,unit:unit.value,quote:quote.value,reason:reason.value});
+    if(!form.isConnected||selected!==job.id)return;
+    drafts.set(key,{mode:correction?'correction':'review',baseArchive:draft?.baseArchive,
+      action,value:value.value,unit:unit.value,quote:quote.value,reason:reason.value});
     updateDirtyNotice(job.id);
   }
   function updateControls() {
     const dirty=drafts.has(key), modify=dirty&&action==='modify', needsReason=dirty&&['modify','reject','defer'].includes(action);
+    const saving=pendingReviewWrite?.fieldKey===key;
     edit.hidden=!modify;reasonLabel.hidden=!needsReason;value.required=modify;quote.required=modify;reason.required=needsReason;
-    for(const button of group.children) {button.setAttribute('aria-pressed',String(button.dataset.action===action));button.disabled=busy;}
-    buttons.hidden=!dirty;save.disabled=!dirty||busy;cancel.hidden=!dirty;
+    for(const button of group.children) {button.setAttribute('aria-pressed',String(button.dataset.action===action));button.disabled=saving||pendingReviewWrite?.jobId===job.id;}
+    for(const input of [value,unit,quote,reason])input.readOnly=correction&&saving;
+    buttons.hidden=!dirty;save.disabled=!dirty||Boolean(pendingReviewWrite);cancel.hidden=!dirty;cancel.disabled=saving;
   }
+  form.addEventListener('reviewwritechange',updateControls);
   for(const input of [value,unit,quote,reason]) input.oninput=()=>{capture();updateControls();};
   form.onsubmit=async event=>{
     event.preventDefault();
-    if(busy||!drafts.has(key)||!form.reportValidity()) return;
-    capture();busy=true;save.disabled=true;feedback.textContent='正在保存…';
+    if(!form.isConnected||selected!==job.id||tab!=='job'||pendingReviewWrite||!drafts.has(key)||!form.reportValidity()) return;
+    capture();
+    const submitted=drafts.get(key), write={fieldKey:key}, versionAtSave=sessionVersion;
+    setReviewWrite(write);feedback.textContent='正在保存…';
     const body={version:job.version,review_revision:job.review_revision,field_id:field.id,action};
     if(action==='modify') Object.assign(body,{value:value.value,unit:unit.value,quote:quote.value});
     if(['modify','reject','defer'].includes(action)) body.reason=reason.value;
+    let acknowledged=false;
     try {
-      await api('jobs/'+job.id+(correction?'/correction':'/review'),body);
-      drafts.delete(key);signature='';busy=false;await detail(true);await list();
+      const saved=await api('jobs/'+job.id+(correction?'/correction':'/review'),body);
+      if(pendingReviewWrite!==write)return;
+      acknowledged=true;
+      if(drafts.get(key)===submitted)drafts.delete(key);
+      if(selected===job.id&&tab==='job'){
+        await detail(true,saved?.id===job.id&&Array.isArray(saved.fields)?saved:undefined);
+      }
     } catch(exception) {
-      feedbackError(feedback,exception,' 输入已保留；若版本已更新，请先刷新最新状态，再核对提交。');
-      feedback.className='form-feedback error';
-    } finally {busy=false;save.disabled=false;}
+      if(pendingReviewWrite===write&&selected===job.id&&tab==='job'){
+        const visibleCard=[...$('content').querySelectorAll('[data-field-id]')].find(node=>node.dataset.fieldId===field.id);
+        const notice=visibleCard?.querySelector('.field-review .form-feedback');
+        if(notice){
+          feedbackError(notice,exception,acknowledged?' 本次决定已保存，请刷新详情。':' 输入已保留，请核对最新复核版本后再次保存。');
+          notice.className='form-feedback error';
+        }
+      }
+    } finally {if(pendingReviewWrite===write)setReviewWrite(null);}
+    if(acknowledged&&currentUser&&versionAtSave===sessionVersion)await list(false);
   };
   updateControls();card.append(form);return card;
 }
@@ -490,39 +787,87 @@ function renderPublication(job) {
   const reviewed=el('input');reviewed.id='reviewed';reviewed.type='checkbox';
   const check=label(frozen(job)?'我已查看归档进度，确认继续同一冻结计划':'我已核对患者、事件和原文依据，确认默认接受项及已保存的处理决定',reviewed,'check');
   const approve=el('button',frozen(job)?'继续归档未完成项':'确认并归档','primary');approve.id='archive_button';approve.type='button';
-  const enabled=()=>!busy&&reviewed.checked&&!hasDrafts(job.id)&&job.state!=='publishing';
+  const enabled=()=>!pendingReviewWrite&&reviewed.checked&&!hasDrafts(job.id)&&job.state!=='publishing';
   const updateButton=()=>{approve.disabled=!enabled();};reviewed.onchange=updateButton;updateButton();
   if(count.pending&&!frozen(job)) section.append(el('p',count.pending+' 项将按原值统一确认接受；已拒绝、暂缓或修改的决定保持不变。','help'));
   approve.onclick=async()=>{
-    if(!enabled()) return;
-    busy=true;approve.disabled=true;
+    if(!section.isConnected||selected!==job.id||!enabled()) return;
+    const write={jobId:job.id};setReviewWrite(write);
     try {
       await api('jobs/'+job.id+'/approve',{version:job.version,review_revision:frozen(job)?publication.revision:job.review_revision,
         reviewed:true,followup_days:Number(days.value),accept_defaults:frozen(job)?Boolean(publication.plan?.accept_defaults):true});
     } catch(exception) {error(section,exception);}
-    finally {busy=false;signature='';await detail(true);await list();}
+    finally {if(pendingReviewWrite===write){setReviewWrite(null);signature='';await detail(true);await list();}}
   };
   section.append(check,approve);return section;
 }
-async function detail(force=false) {
+function addCsvConflictLinks(job,notice,details,source) {
+  if(job.state!=='blocked'||job.suffix!=='.csv'||!notice)return;
+  const conflict=csvConflictPattern.exec(job.error);
+  if(!conflict||!Object.hasOwn(fields,conflict[1]))return;
+  // Preserve each separator and match Python str.splitlines() in the CSV importer.
+  const parts=job.text.split(/(\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029])/);
+  const numbers=conflict.slice(2).map(Number);
+  const positions=numbers.map(number=>2*(number-1));
+  const record=line=>line?.trim()&&!line.startsWith('#');
+  const header=parts.findIndex((part,i)=>i%2===0&&record(part));
+  if(positions[0]<=header||positions[0]>=positions[1]||!positions.every(i=>record(parts[i])))return;
+
+  const actions=el('div',undefined,'csv-conflict-actions'),marked=document.createDocumentFragment();
+  const back=el('button','返回冲突提示','text-button');
+  back.type='button';back.hidden=true;
+  let start=0;
+  for(const [i,at] of positions.entries()){
+    const label='第 '+numbers[i]+' 行',line=el('span',parts[at],'csv-conflict-line');
+    line.dataset.line=String(numbers[i]);line.tabIndex=-1;
+    line.setAttribute('role','group');line.setAttribute('aria-label','原文件'+label);
+    marked.append(parts.slice(start,at).join(''),line);
+    start=at+1;
+    const jump=el('button','定位'+label,'secondary');jump.type='button';
+    jump.onclick=()=>{
+      details.open=true;back.hidden=false;back.onclick=()=>jump.focus();
+      line.focus({preventScroll:true});line.scrollIntoView({block:'center',behavior:'instant'});
+    };
+    actions.append(jump);
+  }
+  marked.append(parts.slice(start).join(''));source.replaceChildren(marked);
+  details.append(back);notice.append(actions);
+}
+async function detail(force=false,updatedJob) {
   const id=selected, version=sessionVersion;if(!id) return;
-  const job=await api('jobs/'+id);
-  if(!currentUser||version!==sessionVersion||selected!==id||tab!=='job') return;
+  // Discard polls started before a new explicit refresh or acknowledged save.
+  if(force)detailRequest++;
+  const request=detailRequest,job=updatedJob||await api('jobs/'+id);
+  if(!currentUser||version!==sessionVersion||request!==detailRequest||selected!==id||tab!=='job') return;
   const nextSignature=JSON.stringify([job.id,job.state,job.version,job.review_revision,job.error,job.publication,job.publication_history?.length]);
-  if(!force&&signature===nextSignature) return;
+  if(!force&&signature===nextSignature) {
+    // A corrected upload time does not change the version under review.
+    const time=$('content').querySelector('.job-upload-time');
+    if(time)jobUploadTime(job.created,time);
+    return;
+  }
   if(!force&&hasDrafts(id)&&signature) {
     const notice=$('draft_notice');
     if(notice) {notice.hidden=false;notice.textContent='服务器状态已更新，当前输入已保留。请刷新最新状态后重新核对；提交时会检查复核版本。';}
     return;
   }
   signature=nextSignature;
-  const box=$('content');box.replaceChildren();
+  const box=$('content'), previousNav=$('review_field_nav');
+  const reviewPosition=previousNav?.dataset.jobId===job.id?{filter:$('review_field_filter').value,
+    field:$('review_field_picker').value,positioned:Boolean(box.querySelector('.review-field-steps'))}:null;
+  const active=document.activeElement;
+  const editingField=reviewPosition&&active.matches('.field-review input, .field-review textarea')&&active.closest('[data-field-id]')?.dataset.fieldId;
+  const editing=editingField&&drafts.has(draftKey(id,editingField))?
+    {field:editingField,name:active.name,start:active.selectionStart,end:active.selectionEnd,direction:active.selectionDirection}:null;
+  box.replaceChildren();
   const heading=el('div',undefined,'content-heading');
   heading.append(el('h2',job.filename),el('span',states[job.state]||job.state,'pill'));box.append(heading);
+  box.append(jobUploadTime(job.created),jobIdentifier(job.id));
   if(job.patient_context)box.append(el('p','上传时选择患者：'+job.patient_context.name+' · '+job.patient_context.patient_id+'。此身份来自操作员选择，原件身份仍需核对。','patient-selected'));
-  if(job.error) error(box,job.error);
-  const sourceActions=el('div',undefined,'source-actions'), original=el('a','下载原始资料核对');
-  original.href='/api/jobs/'+job.id+'/source';
+  const notice=job.error?error(box,job.error):null;
+  const sourceActions=el('div',undefined,'source-actions'),view=viewVersion;
+  const original=window.DepartmentOutpatientIntake.jobOriginalDownload(el,api,job,'下载原始资料核对',
+    ()=>currentUser&&version===sessionVersion&&view===viewVersion&&selected===job.id&&tab==='job');
   const refresh=el('button','刷新最新状态','text-button');refresh.type='button';refresh.onclick=()=>{signature='';detail(true);};
   sourceActions.append(original,refresh);box.append(sourceActions);
   const locateSource=el('button','原件与字段对照','secondary');locateSource.type='button';locateSource.onclick=()=>openSourceReview(job);sourceActions.append(locateSource);
@@ -530,24 +875,44 @@ async function detail(force=false) {
   if(job.method==='local-ocr') box.append(el('p','OCR 可能漏字或识别错误，请对照原始扫描件核对。药名与数值须逐项确认。','warning'));
   if(job.text) {
     const details=el('details',undefined,'source-panel');
-    details.append(el('summary','查看资料全文 · '+(methods[job.method]||'文档读取')),el('pre',job.text,'source'));
+    const source=el('pre',job.text,'source');
+    details.append(el('summary','查看资料全文 · '+(methods[job.method]||'文档读取')),source);
+    addCsvConflictLinks(job,notice,details,source);
     if(job.method) details.append(traceDetails('查看读取方式标识',job.method));box.append(details);
   }
   if(job.candidate) {
     const candidate=job.candidate;
     box.append(el('h3',candidate.name+' · '+candidate.patient_id),
       el('p','候选方式：'+(methods[candidate.model]||candidate.model)+' · 复核版本 '+(job.review_revision||0)+'。无问题无需逐项点击；修改、拒绝和暂缓需保存原因，归档时统一确认。','help'));
-    const groups=new Map();
+    const groups=new Map(), eventsPerDate=new Map();
     for(const field of job.fields||[]) {
       const key=field.date+':'+field.event_id;
-      if(!groups.has(key)) groups.set(key,{date:field.date,event:field.event_id,fields:[]});
+      if(!groups.has(key)) {
+        const number=(eventsPerDate.get(field.date)||0)+1;
+        eventsPerDate.set(field.date,number);
+        groups.set(key,{date:field.date,event:field.event_id,number,fields:[]});
+      }
       groups.get(key).fields.push(field);
     }
+    const cards=new Map(),visits=document.createDocumentFragment();
     for(const group of groups.values()) {
       const section=el('section',undefined,'visit');
-      section.append(el('h3',group.date),eventLabel(group.event));
-      for(const field of group.fields) section.append(reviewFieldCard(job,field));
-      box.append(section);
+      const multiple=eventsPerDate.get(group.date)>1;
+      const name=eventNames.get(group.event)||(multiple?'来源事件 '+group.number:'来源事件');
+      const visitLabel=multiple?group.date+' · '+name:group.date;
+      section.append(el('h3',group.date),eventLabel(group.event,name));
+      for(const field of group.fields) {
+        const card=reviewFieldCard(job,field,visitLabel);cards.set(field.id,card);section.append(card);
+      }
+      visits.append(section);
+    }
+    if(cards.size)box.append(fieldNavigator(job,cards,reviewPosition),visits);
+    if(editing){
+      const control=cards.get(editing.field)?.querySelector('form')?.elements.namedItem(editing.name);
+      if(control&&!control.closest('[hidden]')){
+        control.focus({preventScroll:true});
+        control.setSelectionRange(editing.start,editing.end,editing.direction);
+      }
     }
     if(!groups.size) box.append(el('p','当前候选尚无可复核字段。','help'));
     if(groups.size && !job.legacy_read_only) box.append(renderPublication(job));
@@ -630,8 +995,8 @@ async function show(which,options={}) {
       return;
     }
     if(which==='assistant') {
-      $('workspace_title').textContent='科室助手';$('workspace_eyebrow').textContent='整理资料 · 补全信息 · 查阅依据 · 接续分析';
-      await window.DepartmentAssistant.render(box,{api,el,error,isCurrent:()=>Boolean(currentUser)&&tab===which&&version===viewVersion});
+      $('workspace_title').textContent='科室助手';$('workspace_eyebrow').textContent='';
+      await window.DepartmentAssistant.render(box,{api,el,error,documentMode,outpatientIntakeAvailable,localDirectoryIntakeAvailable,canManageApiBindings,isCurrent:()=>Boolean(currentUser)&&tab===which&&version===viewVersion});
       return;
     }
     await window.Department.render(which,box,{api,el,error,isCurrent:()=>Boolean(currentUser)&&tab===which&&version===viewVersion});
@@ -648,7 +1013,7 @@ async function show(which,options={}) {
   try {
     if(which==='overview') {if(overviewSource==='registry') await renderRegistryOverview();else await renderPatientOverview(Boolean(options.refresh));return;}
     if(which==='patient') {await renderPatientDetail(activePatientId);return;}
-    if(which==='record') {await renderRegistryDetail(activePatientId);return;}
+    if(which==='record') {await renderRegistryDetail(activePatientId,options.noteId);return;}
     if(which==='outbox') {await renderOutbox();return;}
     if(which==='admin') {await renderAdmin();return;}
     if(which==='account') {renderAccount();return;}
@@ -674,11 +1039,13 @@ async function show(which,options={}) {
       box.replaceChildren(el('h2','访视待办'),el('p','依据已复核的就诊记录跟踪随访。消息文案与计划日期可在待发送队列中查看。','help'));
       for(const task of tasks) {
         const name=patients.find(patient=>'Patient/'+patient.fhir_id===task.patient)?.name||task.patient||'患者',card=el('div',undefined,'task');
-        card.append(el('h3',name),el('p',(task.status==='completed'?'已完成':'待随访')+' · '+(task.window?.start||'未设置')+' 至 '+(task.window?.end||'未设置')));
+        const evidence=task.status==='completed'&&task.completion_mode==='reviewed-visit-only'&&Array.isArray(task.evidence)?task.evidence:[];
+        const state=task.status==='completed'?(evidence.length?'已完成':'完成依据待核实'):'待随访';
+        card.append(el('h3',name),el('p',state+' · '+(task.window?.start||'未设置')+' 至 '+(task.window?.end||'未设置')));
         if(task.status==='requested') {
           card.append(el('p','审核并归档窗口内的后续访视资料后，系统自动关联就诊记录并完成本任务。','help'));
         }
-        for(const reference of task.evidence||[]) card.append(el('p','已审核访视依据：'+reference,'resource-id'));
+        for(const reference of evidence) card.append(el('p','已审核访视依据：'+reference,'resource-id'));
         box.append(card);
       }
       if(!tasks.length) box.append(el('p','暂无随访任务。'));
@@ -687,6 +1054,10 @@ async function show(which,options={}) {
 }
 function routeFromHash() {
   if(!currentUser) return;
+  if(location.hash==='#api-keys'&&canManageApiBindings){
+    window.Department.openApiSettings();
+    return show('knowledge',{fromRoute:true});
+  }
   if(['#assistant','#consultation','#knowledge','#analysis','#analysis-quick'].includes(location.hash)) return show(location.hash.slice(1),{fromRoute:true});
   if(location.hash==='#overview') return show('overview',{fromRoute:true});
   if(location.hash.startsWith('#patient/')) {
@@ -694,8 +1065,11 @@ function routeFromHash() {
     return show('patient',{fromRoute:true,patientId});
   }
   if(location.hash.startsWith('#record/')) {
-    let patientId='';try {patientId=decodeURIComponent(location.hash.slice(8));} catch {patientId='';}
-    return show('record',{fromRoute:true,patientId});
+    const match=/^#record\/([^/]+)(?:\/outpatient\/([^/]+))?$/.exec(location.hash);
+    if(!match)return show('overview');
+    try {
+      return show('record',{fromRoute:true,patientId:decodeURIComponent(match[1]),noteId:match[2]&&decodeURIComponent(match[2])});
+    } catch {return show('overview');}
   }
   return show(workbenchTab,{fromRoute:true});
 }
@@ -742,7 +1116,17 @@ function patientAttentionPanel(value,synthetic=false) {
           const entry=el('div',undefined,'attention-evidence-entry'),names={igg:'免疫球蛋白G（IgG）',c3:'补体C3',c4:'补体C4',dryness:'口干评分',fatigue:'疲劳评分',pain:'疼痛评分',prescription:'处方原文'};
           const field=fields[record.code]||clinicalSections[record.code]||names[record.code]||'来源项目';
           entry.append(el('p',(record.date||'日期未记录')+' · '+field+'：'+String(record.value??'未记录')+(record.unit?' '+record.unit:''),'attention-evidence-value'));
-          if(typeof record.quote==='string'&&record.quote)entry.append(el('blockquote',record.quote,'quote'));
+          if(typeof record.quote==='string'&&record.quote){
+            const quote=el('blockquote',record.quote,'quote'),trigger=item.trigger_text;
+            const at=typeof trigger==='string'&&trigger.length?record.quote.indexOf(trigger):-1;
+            if(at>=0&&at===record.quote.lastIndexOf(trigger)){
+              const mark=el('mark',trigger);mark.title='触发提醒的原句';
+              quote.replaceChildren(record.quote.slice(0,at),mark,record.quote.slice(at+trigger.length));
+            }else if(at>=0){
+              entry.append(el('p','触发提醒的原句：'+trigger));
+            }
+            entry.append(quote);
+          }
           if(!synthetic&&typeof record.source_job==='string'&&record.source_job) {const source=el('button','查看来源与复核记录','text-button');source.type='button';source.onclick=()=>{selected=record.source_job;return show('job');};entry.append(source);}
           evidence.append(entry);
         }
@@ -815,6 +1199,10 @@ async function renderRegistryOverview() {
         const identity=el('div');identity.append(name,el('small',patient.patient_id),patientAttentionBadge(name,patient));
         const details=el('p',({female:'女',male:'男',unknown:'性别未记录'})[patient.sex]||'性别未记录','help');
         if(patient.birth_date) details.append(el('span',' · 出生日期 '+patient.birth_date));
+        if(patient.outpatient_count>0) {
+          const latest=patient.latest_outpatient_time;
+          details.append(el('span',' · 门诊记录 '+patient.outpatient_count+' 份'+(latest?' · 最近 '+latest.replace('T',' '):'')));
+        }
         const open=el('button','查看档案','secondary');open.type='button';open.onclick=name.onclick;patientAttentionBadge(open,patient);
         row.append(identity,details,el('span',patient.source==='registered'?'已登记':'历史归档','badge muted'),open);rows.append(row);
       }
@@ -845,7 +1233,39 @@ function clinicalContextPanel(context,synthetic=false) {
   }
   section.append(grid);return section;
 }
-async function renderRegistryDetail(patientId) {
+function focusOutpatientNote(noteId) {
+  const entry=$('outpatient_note_'+noteId);
+  if(!entry)return false;
+  for(const other of entry.parentElement.querySelectorAll('.outpatient-visit'))other.open=other===entry;
+  entry.querySelector('summary').focus();entry.scrollIntoView({block:'start'});
+  return true;
+}
+function outpatientNotesPanel(notes,noteId,active) {
+  const panel=el('section',undefined,'registry-outpatient');
+  panel.id='registry_outpatient_notes';panel.append(el('h2','门诊记录 · '+notes.length+' 份'));
+  if(noteId&&!notes.some(note=>note.id===noteId)){
+    const missing=el('p','此患者档案中未找到指定的门诊记录。','warning');
+    missing.id='registry_note_missing';missing.tabIndex=-1;panel.append(missing);
+  }
+  for(const [index,note] of notes.entries()){
+    const entry=el('details',undefined,'outpatient-visit');
+    entry.id='outpatient_note_'+note.id;
+    const fields=note.fields;
+    entry.open=noteId?note.id===noteId:index===0;
+    entry.append(el('summary',[fields.visit_time?.replace('T',' '),fields.location,fields.chief_complaint].filter(Boolean).join(' · ')));
+    const rows=el('dl',undefined,'registry-note-fields');
+    for(const [key,label] of Object.entries(window.DepartmentOutpatientIntake.fieldLabels)){
+      const value=fields[key]||'';
+      rows.append(el('dt',label),el('dd',key==='visit_time'?value.replace('T',' '):value||'未记录',value?'':'help'));
+    }
+    entry.append(rows);
+    const review=[note.reviewer&&'复核人：'+note.reviewer,note.confirmed_at&&'归档时间：'+timeLabel(note.confirmed_at)].filter(Boolean);
+    if(review.length)entry.append(el('p',review.join(' · '),'help'));
+    entry.append(window.DepartmentOutpatientIntake.originalDownload(el,api,entry,note,active));panel.append(entry);
+  }
+  return panel;
+}
+async function renderRegistryDetail(patientId,noteId) {
   const version=sessionVersion,view=viewVersion,box=$('content');
   const active=()=>currentUser&&version===sessionVersion&&view===viewVersion&&tab==='record'&&activePatientId===patientId;
   box.replaceChildren(loadingState('正在读取患者档案…','detail'));
@@ -855,15 +1275,18 @@ async function renderRegistryDetail(patientId) {
     $('workspace_title').textContent=patient.name+' · 患者详情';
     const back=el('button','返回已登记患者','text-button patient-back');back.type='button';back.onclick=()=>{overviewSource='registry';return show('overview');};
     const upload=el('button','为此患者上传资料','secondary');upload.type='button';upload.disabled=uploading||patientCreating;upload.onclick=async()=>{if(uploading||patientCreating)return;selectUploadPatient(patient);await show('job');$('file').focus();};
-    const refresh=el('button','刷新患者档案','secondary');refresh.type='button';refresh.id='record_refresh';refresh.onclick=()=>show('record',{patientId});
+    const refresh=el('button','刷新患者档案','secondary');refresh.type='button';refresh.id='record_refresh';refresh.onclick=routeFromHash;
     const riskPanel=patientRiskPanel(patient.risk);
     const heading=el('div',undefined,'patient-heading');heading.append(back,upload,refresh,patientRiskJump(riskPanel));
     const info=el('dl',undefined,'patient-profile');
     for(const [key,value] of [['姓名',patient.name],['患者编号',patient.patient_id],['性别',({female:'女',male:'男'})[patient.sex]||'未记录'],['出生日期',patient.birth_date||'未记录']])info.append(el('dt',key),el('dd',value));
     const carePanel=el('section',undefined,'patient-care');carePanel.append(patientAttentionPanel(patient.attention));
-    box.replaceChildren(heading,el('h2','基本信息'),info,carePanel,riskPanel,clinicalContextPanel(patient.clinical_context));
+    box.replaceChildren(heading,el('h2','基本信息'),info);
+    const notes=patient.outpatient_records||[];
+    if(notes.length||noteId)box.append(outpatientNotesPanel(notes,noteId,active));
+    box.append(carePanel,riskPanel,clinicalContextPanel(patient.clinical_context));
     const timeline=el('section',undefined,'registry-timeline');timeline.append(el('h2','归档病程与指标'));
-    if(!patient.visits.length)timeline.append(el('p','暂无已归档就诊记录。上传并复核资料后，记录会显示在这里。','help'));
+    if(!patient.visits.length)timeline.append(el('p',notes.length?'暂无单独归档的指标。':'暂无已归档就诊记录。上传并复核资料后，记录会显示在这里。','help'));
     else {
       timeline.append(businessMetricPanel(patient.visits));
       for(const visit of patient.visits) {
@@ -880,10 +1303,12 @@ async function renderRegistryDetail(patientId) {
     }
     box.append(documents);
     const followups=el('section',undefined,'registry-followups');followups.setAttribute('aria-label','随访记录与计划');box.append(followups);
-    $('workspace_title').tabIndex=-1;$('workspace_title').focus();
+    if(noteId){
+      if(!focusOutpatientNote(noteId))$('registry_note_missing').focus();
+    }else{$('workspace_title').tabIndex=-1;$('workspace_title').focus();}
     await renderPatientFollowups(followups,patientId,active);
     if(active())await mountCarePanel(carePanel,'business',patientId,active);
-  } catch(exception) {if(active()){box.replaceChildren(pageHeading('患者详情暂不可用',()=>show('record',{patientId})));error(box,exception);}}
+  } catch(exception) {if(active()){box.replaceChildren(pageHeading('患者详情暂不可用',routeFromHash));error(box,exception);}}
 }
 async function renderPatientFollowups(section,patientId,active) {
   const heading=el('h2','随访记录与计划'), note=el('p','完成访视表示已有符合窗口的审核就诊记录，不表示消息已送达。随访消息仅排队，暂不发送。','help');
@@ -898,9 +1323,12 @@ async function renderPatientFollowups(section,patientId,active) {
     for(const item of items) {
       const card=el('article',undefined,'patient-followup');card.dataset.followupId=item.id;
       const top=el('div',undefined,'field-heading');
-      top.append(el('h3','目标日期：'+(item.due_date||'未设置')),el('span',(unsynced?'保存状态：':'')+(outboxStates[item.status]||'状态未识别')+(unsynced?'（未同步）':''),'badge '+(unsynced||item.status==='cancelled'?'muted':item.status==='completed'?'success':'')));
-      card.append(top,el('p','访视窗口：'+(item.window_start||'未设置')+' 至 '+(item.window_end||'未设置'),'help'));
-      if(item.job_id) {const source=el('button','查看关联资料与归档依据','text-button');source.type='button';source.onclick=()=>{selected=item.job_id;return show('job');};card.append(source);}
+      const badge=el('span');setFollowupBadge(badge,item,unsynced);
+      top.append(el('h3','目标日期：'+(item.due_date||'未设置')),badge);
+      card.append(top,el('p',followupIndexLabel(item),'followup-index-date'),
+        el('p','访视窗口：'+(item.window_start||'未设置')+' 至 '+(item.window_end||'未设置'),'help'));
+      if(completionNeedsReview(item))card.append(el('p',completionReviewNote(item),'warning'));
+      card.append(outboxSourceControl(item,'查看关联资料与归档依据',active));
       section.append(card);
     }
   } catch(exception) {
@@ -951,7 +1379,6 @@ async function loadPatientOverview(refresh=false) {
         })))) throw localizedError('合成总览数据不完整，请刷新重试。');
     if(data.detail_schema_version===2) {
       const period=data.observation_period,counts=data.summary.attention_counts;
-      const validDate=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(Date.parse(value+'T00:00:00Z'))&&new Date(value+'T00:00:00Z').toISOString().slice(0,10)===value;
       if(!period||!validDate(period.start)||!validDate(period.end)||!Number.isInteger(period.years)||period.years<1||
         period.start>=period.end||Number(period.end.slice(0,4))-Number(period.start.slice(0,4))!==period.years||period.start.slice(4)!==period.end.slice(4)||
         data.as_of!==period.end||!counts||!Object.keys(attentionLabels).every(level=>Number.isInteger(counts[level])&&counts[level]>=0)||
@@ -1209,7 +1636,6 @@ function patientRiskPanel(risk,synthetic=false) {
     panel.append(reasons,el('p','现有关注提示和归档病程继续保留。合成演示结果可在“50人合成演示”中查看。','help'));return panel;
   }
   panel.append(el('p','模型由独立合成数据训练，展示计算流程；没有经过临床验证。','risk-disclosure'));
-  const validDate=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(Date.parse(value+'T00:00:00Z'))&&new Date(value+'T00:00:00Z').toISOString().slice(0,10)===value;
   const available=risk?.schema_version===1&&risk.mode==='synthetic_demo'&&risk.status==='available'&&typeof risk.model_version==='string'&&validDate(risk.index_date);
   const models=available&&Array.isArray(risk.models)?risk.models:[];
   const validModels=models.length===2&&['activity_worsening','infection'].every(id=>models.filter(model=>model?.id===id).length===1)&&models.every(model=>typeof model.label==='string'&&Array.isArray(model.estimates)&&model.estimates.length===3&&model.estimates.every((point,index)=>point&&point.days===[90,180,365][index]&&typeof point.risk==='number'&&Number.isFinite(point.risk)&&point.risk>=0&&point.risk<=1&&(index===0||point.risk>=model.estimates[index-1].risk)&&validDate(point.date)&&Date.parse(point.date+'T00:00:00Z')-Date.parse(risk.index_date+'T00:00:00Z')===point.days*86400000));
@@ -1277,47 +1703,123 @@ function careEvidence(form,data,selected=[]) {
   if(!inputs.length)group.append(el('p','暂无可关联的归档来源；请明确填写人工记录依据。','help'));form.append(group);
   return ()=>inputs.filter(input=>input.checked).map(input=>input.dataset.reference);
 }
-function wireCareForm(form,collect,key,data,kind,id,revision,active,reload) {
+const careFieldNames={state:'处理状态',owner:'负责人',due_date:'跟进日期',note:'记录说明',disposition:'复核结论',
+  evidence_note:'处置依据',evidence_refs:'关联原始依据',category:'事件分类',date:'事件日期',end_date:'结束日期',title:'记录标题',
+  details:'具体记录与依据',source_type:'信息来源',drug_name:'药物名称',dose:'剂量及单位',frequency:'频次',route:'给药途径',
+  status:'记录状态',site:'事件部位',merged_into:'关联感染事件',template_version:'表单版本',visit_date:'随访记录日期',
+  dryness:'口干评分',fatigue:'疲劳评分',pain:'疼痛评分',medications:'用药情况',infection_status:'感染情况',comorbidities:'基础病'};
+function careComparisonValue(key,value) {
+  if(Array.isArray(value))return value.join('、')||'无';
+  if(value&&typeof value==='object')return value.value==null?'未测量 · '+(value.missing_reason||'未填写原因'):value.value+' 分';
+  const choices={category:careCategories,source_type:careSources,status:careEventStates,state:careStates,disposition:careDisposition};
+  return choices[key]?.[value]??(value==null||value===''?'未填写':String(value));
+}
+function recordDraftConflict(draft,latest,revision,resolve,names=careFieldNames,format=careComparisonValue) {
+  const panel=el('section',undefined,'care-draft-conflict');
+  panel.setAttribute('aria-label','核对记录版本');
+  panel.append(el('h4','这条记录已有新版本'),el('p','本地草稿基于版本 '+draft.revision+'，最新记录为版本 '+revision+'。请核对下列变化。','help'));
+  const merged={...latest},choices=[];
+  const proceed=el('button','从最新版本继续编辑','secondary'),discard=el('button','放弃本地草稿','text-button');
+  proceed.type=discard.type='button';
+  function compare(key,base,local,current,target) {
+    // Normalize reference order and keep each symptom score paired with its missing reason.
+    const comparable=v=>Array.isArray(v)?JSON.stringify([...v].sort()):v&&typeof v==='object'?JSON.stringify([v.value,v.missing_reason]):v;
+    const mine=comparable(local),theirs=comparable(current),original=comparable(base);
+    if(mine===original&&theirs===original)return;
+    const row=el('div',undefined,'care-change'),values=el('dl');
+    row.append(el('h5',names[key]||key));
+    values.append(el('dt','本地草稿'),el('dd',format(key,local)),el('dt','最新记录'),el('dd',format(key,current)));
+    row.append(values);
+    if(mine!==original&&theirs!==original&&mine!==theirs) {
+      const pick=el('select');pick.append(new Option('请选择保留的值',''),new Option('采用最新值','server'),new Option('采用草稿值','local'));
+      row.append(label('双方均已修改 · '+names[key],pick));
+      choices.push(pick);pick.onchange=()=>{
+        target[key]=pick.value==='local'?local:current;
+        proceed.disabled=choices.some(control=>!control.value);
+      };
+    } else {
+      if(mine!==original)target[key]=local;
+      row.append(el('p',mine===theirs?'两边的值一致。':mine===original?'继续编辑时沿用最新记录。':'继续编辑时保留本地修改。','help'));
+    }
+    panel.append(row);
+  }
+  for(const [key,value] of Object.entries(latest)){
+    if(key==='responses'){
+      merged.responses={...value};
+      for(const [code,response] of Object.entries(value))compare(code,draft.base.responses[code],draft.body.responses[code],response,merged.responses);
+    } else compare(key,draft.base[key],draft.body[key],value,merged);
+  }
+  proceed.disabled=choices.length>0;
+  proceed.onclick=()=>{if(!proceed.disabled)resolve(merged);};
+  discard.onclick=()=>resolve(null);
+  const actions=el('div',undefined,'form-actions');actions.append(proceed,discard);panel.append(actions);
+  return panel;
+}
+function wireCareForm(details,form,collect,key,data,kind,id,revision,active,reload,rebuild) {
+  const draft=careDrafts.get(key);
+  if(draft&&draft.revision!==revision){
+    const latest=collect();
+    const resolve=body=>{
+      if(!details.isConnected||!active()||careDrafts.get(key)!==draft)return;
+      if(body)careDrafts.set(key,{id,revision,base:latest,body});else careDrafts.delete(key);
+      const next=rebuild();next.open=true;details.replaceWith(next);next.querySelector('summary').focus();
+    };
+    details.open=true;details.append(recordDraftConflict(draft,latest,revision,resolve));return;
+  }
+  const base=draft?.base??collect();
   const feedback=el('p','','form-feedback');feedback.setAttribute('role','status');
   const save=el('button','保存记录','secondary');save.type='submit';form.append(save,feedback);
-  let saving=false;form.oninput=()=>careDrafts.set(key,collect());
+  const sync=()=>{for(const control of form.elements)control.disabled=pendingCareWrites.has(key);};
+  function syncForms(){for(const node of document.querySelectorAll('form[data-care-kind]'))node.dispatchEvent(new Event('carewritechange'));}
+  form.addEventListener('carewritechange',sync);sync();
+  form.oninput=()=>{if(form.isConnected&&active()&&!pendingCareWrites.has(key))careDrafts.set(key,{id,revision,base,body:collect()});};
   form.onsubmit=async event=>{
-    event.preventDefault();if(!active()||saving||!form.reportValidity())return;
-    const body=collect();careDrafts.set(key,body);saving=true;save.disabled=true;feedback.textContent='正在保存…';
-    try {await api('care/'+data.scope+'/'+encodeURIComponent(data.patient_id)+'/'+kind+'/'+encodeURIComponent(id),{expected_revision:revision,data:body});
-      careDrafts.delete(key);if(active())await reload();
-    } catch(exception) {if(active())feedbackError(feedback,exception,' 输入已保留。');}
-    finally {saving=false;save.disabled=false;}
+    event.preventDefault();if(!form.isConnected||!active()||pendingCareWrites.has(key)||!form.reportValidity())return;
+    const submitted={id,revision,base,body:collect()};careDrafts.set(key,submitted);pendingCareWrites.set(key,submitted);
+    syncForms();feedback.textContent='正在保存…';
+    try {await api('care/'+data.scope+'/'+encodeURIComponent(data.patient_id)+'/'+kind+'/'+encodeURIComponent(id),{expected_revision:submitted.revision,data:submitted.body});
+      if(pendingCareWrites.get(key)!==submitted)return;
+      if(careDrafts.get(key)===submitted)careDrafts.delete(key);
+      if(active())await reload();
+    } catch(exception) {
+      if(pendingCareWrites.get(key)===submitted&&active()){
+        feedbackError(feedback,exception,' 输入已保留。');
+        if(exception.status===409&&exception.technical==='Care record changed; reload before editing')await reload();
+      }
+    } finally {if(pendingCareWrites.get(key)===submitted){pendingCareWrites.delete(key);syncForms();}}
   };
+  details.append(form);
 }
 function careActionForm(data,item,active,reload) {
   const details=el('details',undefined,'care-action-form'),record=item.review,key=data.scope+':'+data.patient_id+':attention:'+item.signal_key;
-  const value=careDrafts.get(key)||record.body;
+  const draft=careDrafts.get(key),value=draft?.revision===record.revision?draft.body:record.body;
   details.append(el('summary','处理记录 · '+careStates[record.body.state]+(record.body.owner?' · '+record.body.owner:'')));
   if(record.revision||record.actor)details.append(el('p',(record.actor==='synthetic-scenario'?'合成场景':record.actor||'')+' · '+timeLabel(record.recorded_at)+' · 版本 '+record.revision,'help'));
   if(record.body.note)details.append(el('p',record.body.note));
   if(record.body.evidence_note)details.append(el('p','处置依据：'+record.body.evidence_note));
   const form=el('form');form.dataset.careKind='attention';
-  const state=careChoice(form,'处理状态',careStates,value.state),owner=careInput(form,'负责人',value.owner||currentUser.username),due=careInput(form,'跟进日期（可留空）',value.due_date,'date');
-  const disposition=careChoice(form,'复核结论',{confirmed:'确认记录',already_managed:'已有处置依据',not_applicable:'核实为不适用',needs_followup:'需要继续跟进'},value.disposition);
+  const state=careChoice(form,'处理状态',careStates,value.state),owner=careInput(form,'负责人',!draft&&!record.revision&&!value.owner?currentUser.username:value.owner),due=careInput(form,'跟进日期（可留空）',value.due_date,'date');
+  const disposition=careChoice(form,'复核结论',careDisposition,value.disposition);
   const note=careInput(form,'处理说明 / 重新打开原因',value.note,'textarea',true),evidence=careInput(form,'处置依据（完成复核时必填）',value.evidence_note,'textarea');
   const refs=careEvidence(form,data,value.evidence_refs);
   form.append(el('p','已阅保留原优先级。需要继续跟进时，请选“处理中”并填写跟进日期；完成复核需记录依据。原报告和历史持续保留。','help'));
-  wireCareForm(form,()=>({state:state.value,owner:owner.value,due_date:due.value||null,note:note.value,
-    disposition:disposition.value,evidence_note:evidence.value,evidence_refs:refs()}),key,data,'attention',item.signal_key,record.revision,active,reload);
-  details.append(form);return details;
+  wireCareForm(details,form,()=>({state:state.value,owner:owner.value,due_date:due.value||null,note:note.value,
+    disposition:disposition.value,evidence_note:evidence.value,evidence_refs:refs()}),key,data,'attention',item.signal_key,record.revision,active,reload,
+    ()=>careActionForm(data,item,active,reload));
+  return details;
 }
 function careRecordEditor(data,kind,record,active,reload) {
-  const id=record?.item_id||crypto.randomUUID(),key=data.scope+':'+data.patient_id+':'+kind+':'+(record?.item_id||'new');
-  const value=careDrafts.get(key)||record?.body||{},details=el('details',undefined,'care-editor');
+  const key=data.scope+':'+data.patient_id+':'+kind+':'+(record?'item:'+record.item_id:'new'),draft=careDrafts.get(key);
+  const id=record?.item_id||draft?.id||crypto.randomUUID(),revision=record?.revision||0;
+  const value=draft?.revision===revision?draft.body:record?.body||{},details=el('details',undefined,'care-editor');
   details.append(el('summary',record?'编辑记录 · '+(value.title||value.visit_date):kind==='event'?'记录用药、感染或住院事件':'填写结构化随访'));
   const form=el('form');form.dataset.careKind=kind;let collect;
   if(kind==='event') {
     const category=careChoice(form,'事件分类',careCategories,value.category||'medication');
     const title=careInput(form,'记录标题',value.title,'text',true),date=careInput(form,'事件日期',value.date||data.as_of,'date',true),end=careInput(form,'结束日期（未知时留空）',value.end_date,'date');
-    const source=careChoice(form,'信息来源',{clinician_record:'医务记录',patient_report:'患者报告',unknown:'待核实'},value.source_type||'unknown');
+    const source=careChoice(form,'信息来源',careSources,value.source_type||'unknown');
     const drug=careInput(form,'药物名称（用药记录必填）',value.drug_name),dose=careInput(form,'剂量及单位（未知时留空）',value.dose),frequency=careInput(form,'频次（未知时留空）',value.frequency),route=careInput(form,'给药途径（未知时留空）',value.route);
-    const status=careChoice(form,'记录状态',{unknown:'未知',current:'记录为在用',stopped:'记录为停用',active:'事件进行中',resolved:'有结束依据'},value.status||'unknown');
+    const status=careChoice(form,'记录状态',careEventStates,value.status||'unknown');
     const site=careInput(form,'感染部位 / 事件部位',value.site),description=careInput(form,'具体记录与依据',value.details,'textarea');
     const merge=el('select');merge.append(new Option('保持独立事件',''));
     for(const entry of data.timeline.filter(item=>item.kind==='event'&&item.id!==id&&item.record.body.category==='infection'&&!item.record.body.merged_into))merge.append(new Option(entry.date+' · '+entry.record.body.title,entry.id));
@@ -1334,7 +1836,7 @@ function careRecordEditor(data,kind,record,active,reload) {
     form.append(el('p','表单版本 '+data.form_version+' · 单项原值分别保存。保存表单不自动完成临床随访待办。','help'));
     collect=()=>({template_version:data.form_version,visit_date:date.value,responses:Object.fromEntries(Object.entries(responses).map(([code,{number,reason}])=>[code,{value:number.value===''?null:Number(number.value),missing_reason:reason.value}])),medications:medications.value,infection_status:infection.value,comorbidities:comorbidities.value,note:note.value,evidence_refs:refs()});
   }
-  wireCareForm(form,collect,key,data,kind,id,record?.revision||0,active,reload);details.append(form);return details;
+  wireCareForm(details,form,collect,key,data,kind,id,revision,active,reload,()=>careRecordEditor(data,kind,record,active,reload));return details;
 }
 function careFollowupPanel(data) {
   const section=el('section',undefined,'care-followup');section.append(el('h3','当前随访待办 · '+planStates[data.followup.status]));
@@ -1351,7 +1853,7 @@ function careFollowupPanel(data) {
 function careTimeline(data,active,reload) {
   const section=el('section',undefined,'care-timeline');section.append(el('h3','纵向病程 · 指标与事件'));
   const filter=el('div',undefined,'care-range'),from=careInput(filter,'起始日期','','date'),to=careInput(filter,'结束日期',data.as_of,'date');
-  const type=el('select');for(const [key,title] of Object.entries({all:'全部事件',medication:'用药',infection:'感染',hospital:'住院',form:'随访表',visit:'访视与检验'}))type.append(new Option(title,key));filter.append(label('事件类型',type));
+  const type=el('select');for(const [key,title] of Object.entries({all:'全部事件',medication:'用药',infection:'感染',hospital:'住院',form:'随访表',visit:'访视与检验',...(data.scope==='business'?{outpatient:'门诊记录'}:{})}))type.append(new Option(title,key));filter.append(label('事件类型',type));
   const result=el('div');section.append(filter,result);
   function render() {
     if(from.value&&to.value&&from.value>to.value){result.replaceChildren(el('p','起始日期应早于结束日期。','warning'));return;}
@@ -1382,8 +1884,19 @@ function careTimeline(data,active,reload) {
       const category=item.record?.body.category||item.kind;
       if(type.value!=='all'&&type.value!==category&&!(item.kind==='visit'&&item.facts.some(f=>({medication:['medications','prescription'],infection:['infection_status'],hospital:['inpatient_exams']})[type.value]?.includes(f.code))))continue;
       count++;const card=el('article',undefined,'care-time-event');card.dataset.eventDate=item.date;
-      card.append(el('h4',item.date+' · '+(careCategories[category]||{visit:'访视与检验',form:'结构化随访'}[category])));
-      if(item.kind==='visit') {
+      card.append(el('h4',(item.visit_time||item.date).replace('T',' ')+' · '+(careCategories[category]||{visit:'访视与检验',form:'结构化随访',outpatient:'门诊记录'}[category])));
+      if(item.kind==='outpatient') {
+        if(item.location)card.append(el('p',item.location));
+        if(item.chief_complaint)card.append(el('p','主诉：'+item.chief_complaint));
+        const open=el('button','查看门诊记录','text-button');open.type='button';
+        open.onclick=()=>{
+          if(!active())return;
+          const hash=window.DepartmentOutpatientIntake.recordHref(data.patient_id,item.id);
+          if(location.hash!==hash)history.pushState(null,'',hash);
+          if(!focusOutpatientNote(item.id))return routeFromHash();
+        };
+        card.append(open);
+      } else if(item.kind==='visit') {
         const facts=type.value==='all'||type.value==='visit'?item.facts:item.facts.filter(f=>({medication:['medications','prescription'],infection:['infection_status'],hospital:['inpatient_exams']})[type.value]?.includes(f.code));
         for(const fact of facts) {const row=el('div',undefined,'care-fact'),line=el('p',(fields[fact.code]||clinicalSections[fact.code]||fact.code)+'：'+literal(fact));row.append(line);card.append(row);if(fact.quote){const source=el('details',undefined,'care-source');source.append(el('summary','查看原文依据'),el('blockquote',fact.quote,'quote'));row.append(source);}if(fact.source_job){const open=el('button','查看原件','text-button');open.type='button';open.onclick=()=>{selected=fact.source_job;return show('job');};row.append(open);}}
       } else {
@@ -1407,8 +1920,9 @@ function careTimeline(data,active,reload) {
   from.onchange=to.onchange=type.onchange=render;render();return section;
 }
 async function mountCarePanel(section,scope,patientId,active) {
+  const request=(section.careRequest||0)+1;section.careRequest=request;
   try {
-    const data=await api('care/'+scope+'/'+encodeURIComponent(patientId));if(!active())return;
+    const data=await api('care/'+scope+'/'+encodeURIComponent(patientId));if(!active()||section.careRequest!==request)return;
     if(data.patient_id!==patientId||data.scope!==scope||!Array.isArray(data.history))throw localizedError('患者处理记录格式不完整，请刷新重试。');
     const reload=()=>mountCarePanel(section,scope,patientId,active),attention=patientAttentionPanel(data.attention,scope==='demo');
     attention.querySelectorAll('.attention-item').forEach((card,index)=>card.append(careActionForm(data,data.attention.items[index],active,reload)));
@@ -1430,7 +1944,7 @@ async function mountCarePanel(section,scope,patientId,active) {
       history.append(entry);
     }
     section.append(history);
-  } catch(exception) {if(active()){const warning=el('div',undefined,'warning');warning.append(el('p','处置记录暂不可用，原始临床信息仍保留。'));feedbackError(warning,exception);section.append(warning);}}
+  } catch(exception) {if(active()&&section.careRequest===request){const warning=el('div',undefined,'warning');warning.append(el('p','处置记录暂不可用，原始临床信息仍保留。'));feedbackError(warning,exception);section.append(warning);}}
 }
 async function mountCareRoster(section,scope,active) {
   section.append(el('p','正在读取当前待办…','help'));
@@ -1470,7 +1984,6 @@ async function openSourceReview(job,fieldId='') {
   switcher.setAttribute('role','group');switcher.setAttribute('aria-label','原件对照视图');
   function setPane(pane){content.dataset.pane=pane;for(const button of switcher.children)button.setAttribute('aria-pressed',String(button.dataset.pane===pane));}
   for(const [pane,title] of [['fields','查看字段'],['page','查看原件']]){const button=el('button',title,'secondary');button.type='button';button.dataset.pane=pane;button.onclick=()=>setPane(pane);switcher.append(button);}setPane('page');
-  const download=el('a','下载原始资料');download.href='/api/jobs/'+job.id+'/source';controls.append(download);
   dialog.append(heading,context,switcher,content);document.body.append(dialog);
   const review={dialog,jobId:job.id,view,opener:document.activeElement,select:load};sourceReview=review;
   const wide=window.matchMedia('(min-width: 1280px)');
@@ -1491,55 +2004,115 @@ async function openSourceReview(job,fieldId='') {
     if(event.key==='Escape'&&pinned&&dialog.open&&!document.querySelector('dialog:modal')){event.preventDefault();dialog.close();}
   };
   wide.addEventListener('change',resize);document.addEventListener('keydown',escape);
+  let pending=null,imageUrl=null;
+  function releasePreview() {
+    pending?.abort();pending=null;
+    if(imageUrl){URL.revokeObjectURL(imageUrl);imageUrl=null;}
+  }
   dialog.addEventListener('close',()=>{
     // A pin transition queues a close event after the dialog has reopened.
     if(dialog.open)return;
+    releasePreview();
     wide.removeEventListener('change',resize);document.removeEventListener('keydown',escape);dialog.remove();
     if(sourceReview===review){sourceReview=null;document.body.classList.remove('source-pinned');}
     if(currentUser&&version===sessionVersion&&view===viewVersion&&review.opener?.isConnected&&!review.opener.closest('[hidden]'))review.opener.focus({preventScroll:true});
   });
   dialog.setAttribute('aria-modal','true');dialog.showModal();close.focus();
-  const active=()=>dialog.open&&version===sessionVersion&&view===viewVersion&&currentUser;
+  const active=()=>dialog.open&&version===sessionVersion&&view===viewVersion&&selected===job.id&&currentUser;
+  controls.append(window.DepartmentOutpatientIntake.jobOriginalDownload(el,api,job,'下载原始资料',active));
   const fieldsBox=el('section',undefined,'source-field-list'),pageBox=el('section',undefined,'source-page-view');content.append(fieldsBox,pageBox);
   fieldsBox.setAttribute('aria-label','选择要核对的字段');pageBox.setAttribute('aria-label','原始资料与定位结果');
   let request=0;
-  async function load(id) {
-    const current=++request;setPane('page');
+  function previewError(exception,id,page) {
+    releasePreview();
+    const reason=exception.technical||exception.message;
+    const message=reason==='Job original not found'?'未找到这份原件。请恢复原件后重试。':
+      reason==='Job original failed integrity check'?'当前资料与上传时的校验值不一致。请核对原件后重试。':'原件预览暂不可用，请重试或下载原始资料核对。';
+    const notice=el('p',message,'warning'),retry=el('button','重新核对原件','secondary source-preview-retry');
+    notice.setAttribute('role','status');retry.type='button';retry.onclick=()=>load(id,page);
+    pageBox.replaceChildren(notice,retry);pageBox.setAttribute('aria-busy','false');
+  }
+  async function load(id,preferredPage) {
+    const current=++request;releasePreview();setPane('page');
+    pending=new AbortController();
     for(const button of fieldsBox.children)button.setAttribute('aria-pressed',String(button.dataset.fieldId===id));
     pageBox.setAttribute('aria-busy','true');pageBox.replaceChildren(el('p','正在定位原文…','help'));
     try {
-      const data=await api('jobs/'+job.id+'/source-map'+(id?'?field_id='+encodeURIComponent(id):''));if(!active()||current!==request)return;
+      const data=await api('jobs/'+job.id+'/source-map'+(id?'?field_id='+encodeURIComponent(id):''),undefined,pending.signal);if(!active()||current!==request)return;
+      const verified=data.source_verified===true;
+      if((data.source_verified!==undefined&&(!verified||!/^[a-f0-9]{64}$/.test(job.sha)))||
+         ((verified||data.source_sha!==undefined)&&data.source_sha!==job.sha))throw new Error('Job original failed integrity check');
       const field=(job.fields||[]).find(item=>item.id===id),pageButtons=el('div',undefined,'source-page-buttons');pageBox.replaceChildren();
-      if(field)pageBox.append(el('p',field.date+' · '+fieldName(field.original.code)+'：'+literal(field.original),'source-field-summary'));
+      const info=el('div');
+      if(field)info.append(el('p',field.date+' · '+fieldName(field.original.code)+'：'+literal(field.original),'source-field-summary'));
+      if(!verified)pageBox.append(el('p','当前服务未核验此预览。请下载原始资料核对。','warning source-legacy-notice'));
       pageButtons.setAttribute('role','group');pageButtons.setAttribute('aria-label','原件页码');pageBox.append(pageButtons);
-      if(data.quote)pageBox.append(el('blockquote',data.quote,'quote'));
+      if(data.quote)info.append(el('blockquote',data.quote,'quote'));
       const found=data.matches||[],status=el('p',id?(found.length?'找到 '+found.length+' 处候选位置，请核对上下文。':'未定位到完全对应的摘录，请查看全文或下载原件。'):'请选择字段定位原文。','help source-status');
-      status.setAttribute('role','status');pageBox.append(status);
-      if(data.warnings?.includes('logical_page_only'))pageBox.append(el('p','文本类资料按逻辑页展示。','help'));
-      if(found.length&&!found.some(match=>match.boxes?.length))pageBox.append(el('p','当前定位依据为文字；原件坐标不可用。','help'));
+      status.setAttribute('role','status');info.append(status);
+      if(data.warnings?.includes('logical_page_only'))info.append(el('p','文本类资料按逻辑页展示。','help'));
+      if(found.length&&!found.some(match=>match.boxes?.length))info.append(el('p','当前定位依据为文字；原件坐标不可用。','help'));
       const display=el('div');pageBox.append(display);
-      function showPage(number) {
+      async function showPage(number) {
         const page=data.pages.find(p=>p.page===number);if(!page)return;
-        display.replaceChildren(el('h3','第 '+number+' 页'));
+        releasePreview();const reading=new AbortController();pending=reading;
+        const ownsPage=()=>active()&&current===request&&pending===reading;
+        display.replaceChildren(el('p','正在读取第 '+number+' 页…','help'));pageBox.setAttribute('aria-busy','true');
         for(const button of pageButtons.children)button.setAttribute('aria-pressed',String(button.dataset.page===String(number)));
+        const imagePath='/api/jobs/'+job.id+'/page/'+number;
+        let imageSource=imagePath;
+        if(page.image_available&&verified) {
+          try {
+            const response=await api('jobs/'+job.id+'/page/'+number,undefined,reading.signal,'attachment');
+            if(!ownsPage())return;
+            if(response.headers.get('X-Source-SHA256')!==job.sha)throw new Error('Job original failed integrity check');
+            if(response.status!==200||!/^image\/(png|jpeg)(;|$)/i.test(response.headers.get('Content-Type')||''))throw new Error('Unexpected page image');
+            const blob=await response.blob();if(!ownsPage())return;
+            imageUrl=URL.createObjectURL(blob);imageSource=imageUrl;
+          } catch(exception) {
+            if(!ownsPage())return;
+            if((exception.technical||exception.message)!=='Source page unavailable; download the original'){
+              previewError(exception,id,number);return;
+            }
+            imageSource=null;
+          }
+        }
+        display.replaceChildren(info,el('h3','第 '+number+' 页'));pageBox.setAttribute('aria-busy','false');
+        const imageWarning=()=>el('p','页面图像暂不可用，请使用原始资料下载。','warning');
         if(page.image_available) {
-          const wrapper=el('div',undefined,'source-image-wrap'),image=el('img');image.src='/api/jobs/'+job.id+'/page/'+number;image.alt='原件第 '+number+' 页';image.onerror=()=>{image.hidden=true;wrapper.append(el('p','页面图像暂不可用，请使用原始资料下载。','warning'));};wrapper.append(image);
-          if(page.width&&page.height) {
+          const wrapper=el('div',undefined,'source-image-wrap');
+          if(imageSource){
+            const image=el('img');image.alt='原件第 '+number+' 页';
+            image.onerror=()=>{if(ownsPage()){wrapper.replaceChildren(imageWarning());releasePreview();}};
+            image.src=imageSource;wrapper.append(image);
+          }else wrapper.append(imageWarning());
+          if(imageSource&&page.width&&page.height) {
             const svg=svgElement('svg',{viewBox:'0 0 '+page.width+' '+page.height,class:'source-boxes','aria-hidden':'true'});
             for(const match of found.filter(m=>m.page===number))for(const [x,y,right,bottom] of match.boxes)svg.append(svgElement('rect',{x,y,width:right-x,height:bottom-y,class:'source-highlight'}));wrapper.append(svg);
           }
           display.append(wrapper);
         }
         const pre=el('pre',undefined,'source source-document-text'),text=page.text||'当前页没有可用文字，请对照图像或下载原件。';
-        // Exact text matches are highlighted with DOM nodes; never interpret source text as HTML.
-        let offset=0,hit=data.quote?text.indexOf(data.quote):-1;
-        while(hit!==-1){pre.append(document.createTextNode(text.slice(offset,hit)),el('mark',data.quote,'source-match-text'));offset=hit+data.quote.length;hit=text.indexOf(data.quote,offset);}
+        let offset=0;
+        const pageMatches=found.filter(match=>match.page===number);
+        for(const match of pageMatches) {
+          // Older source-map responses carried only the compact occurrence.
+          const legacy=match.text_start_utf16===undefined&&match.text_end_utf16===undefined;
+          const start=legacy&&data.quote?text.indexOf(data.quote,offset):match.text_start_utf16;
+          const end=legacy&&data.quote?start+data.quote.length:match.text_end_utf16;
+          if(!Number.isInteger(start)||!Number.isInteger(end)||start<offset||end<=start||end>text.length)continue;
+          pre.append(document.createTextNode(text.slice(offset,start)),el('mark',text.slice(start,end),'source-match-text'));
+          offset=end;
+        }
         pre.append(document.createTextNode(text.slice(offset)));display.append(pre);
       }
-      for(const page of data.pages){const button=el('button','第 '+page.page+' 页','secondary');button.type='button';button.dataset.page=String(page.page);button.onclick=()=>showPage(page.page);pageButtons.append(button);}
-      if(data.pages.length)showPage(found[0]?.page||data.pages[0].page);else display.append(el('p','当前没有可显示的页面，请下载原始资料核对。','warning'));
-    } catch(exception){if(active()&&current===request)feedbackError(pageBox,exception);}
-    finally{if(active()&&current===request)pageBox.setAttribute('aria-busy','false');}
+      for(const page of data.pages){
+        const button=el('button','第 '+page.page+' 页','secondary');button.type='button';button.dataset.page=String(page.page);
+        button.onclick=()=>verified&&!page.image_available?load(id,page.page):showPage(page.page);pageButtons.append(button);
+      }
+      if(data.pages.length)await showPage(data.pages.find(p=>p.page===preferredPage)?.page||found[0]?.page||data.pages[0].page);
+      else {display.append(el('p','当前没有可显示的页面，请下载原始资料核对。','warning'));pageBox.setAttribute('aria-busy','false');}
+    } catch(exception){if(active()&&current===request)previewError(exception,id,preferredPage);}
   }
   for(const field of job.fields||[]) {const button=el('button',field.date+' · '+fieldName(field.original.code)+'：'+literal(field.original),'source-field-button');button.type='button';button.dataset.fieldId=field.id;button.onclick=()=>load(field.id);fieldsBox.append(button);}
   await load(fieldId||(job.fields||[])[0]?.id||'');
@@ -1553,56 +2126,379 @@ function pageHeading(title,refreshAction) {
   }
   return heading;
 }
-async function renderOutbox() {
-  const response=await api('outbox');if(tab!=='outbox'||!currentUser) return;
-  const box=$('content');
-  box.replaceChildren(pageHeading('待发送队列',()=>show('outbox')),
-    el('p','检查单和病例提取后生成草稿；复核归档后，关联实际访视待办并进入待发送状态。当前仅保存安排与文案。','help'));
-  if(response.sync_error) box.append(el('p','访视状态暂未同步，以下为已保存的队列。稍后刷新后再核对完成状态。','warning'));
-  if(!response.items.length) box.append(el('p','暂无随访草稿。上传含患者编号与就诊日期的资料后，草稿会显示在这里。','empty'));
-  for(const item of response.items) {
-    const card=el('article',undefined,'outbox-card'), heading=el('div',undefined,'field-heading');
-    card.dataset.outboxId=item.id;
-    heading.append(el('h3',(item.name||'患者')+' · '+item.patient_id),
-      el('span',outboxStates[item.status]||item.status,'badge '+(item.status==='completed'?'success':item.status==='cancelled'?'muted':'')));
-    card.append(heading,el('p','版本 '+item.revision+' · '+timeLabel(item.updated_at),'help'));
-    if(item.window_start||item.window_end) card.append(el('p','访视窗口：'+(item.window_start||'未设置')+' 至 '+(item.window_end||'未设置'),'help'));
-    if(item.job_id) {
-      const source=el('button','查看来源与复核','text-button');source.type='button';
-      source.onclick=()=>{selected=item.job_id;show('job');};card.append(source);
+const outboxFieldNames={due_date:'计划日期',status:'队列状态',message:'消息草稿',reason:'修改原因'};
+function outboxValue(key,value) {return (key==='status'?outboxStates[value]:value)||'未填写';}
+function visibleOutboxCard(id) {
+  return [...($('outbox_items')?.children||[])].find(card=>card.dataset.outboxId===id);
+}
+function refreshOutboxSources(box,item) {
+  const sources=new Map();
+  if(typeof item.job_id==='string'&&item.job_id)sources.set(item.job_id,'');
+  for(const source of Array.isArray(item.sources)?item.sources:[]){
+    if(typeof source?.job_id==='string'&&source.job_id){
+      sources.set(source.job_id,typeof source.filename==='string'?source.filename:'');
     }
-    if(item.status==='completed') {
-      card.append(el('p','计划日期：'+item.due_date),el('blockquote',item.message,'quote'),
-        el('p','已关联审核通过的后续访视，保留消息草稿。此状态不代表已向患者发送。','help'));
-      box.append(card);continue;
-    }
-    const form=el('form',undefined,'outbox-form'), date=el('input'), status=el('select');
-    date.type='date';date.value=item.due_date||'';date.required=true;
-    for(const value of ['draft','pending_send','cancelled']) {
-      const option=new Option(outboxStates[value],value);
-      option.disabled=value==='pending_send'&&!item.task_id;status.append(option);
-    }
-    status.value=item.status;
-    const pair=el('div',undefined,'value-unit');pair.append(label('计划日期',date),label('队列状态',status));
-    const message=el('textarea');message.rows=4;message.value=item.message||'';message.required=true;message.maxLength=2000;
-    const reason=el('textarea');reason.rows=2;reason.required=true;reason.maxLength=500;
-    reason.placeholder='记录本次调整的原因';
-    const save=el('button','保存随访安排','secondary');save.type='submit';
-    const feedback=el('div','','form-feedback');feedback.setAttribute('role','status');
-    form.append(pair,label('消息草稿',message),label('修改原因',reason),save,feedback);
-    if(!item.task_id) form.append(el('p','资料复核归档后，才能设为待发送。','help'));
-    form.onsubmit=async event=>{
-      event.preventDefault();if(!form.reportValidity()) return;
-      save.disabled=true;feedback.textContent='正在保存…';
-      try {
-        await api('outbox/'+encodeURIComponent(item.id),{revision:item.revision,due_date:date.value,
-          message:message.value,status:status.value,reason:reason.value});
-        if(tab==='outbox') await renderOutbox();
-      } catch(exception) {feedbackError(feedback,exception,' 当前输入已保留。');feedback.className='form-feedback error';}
-      finally {save.disabled=false;}
-    };
-    card.append(form);box.append(card);
   }
+  const signature=JSON.stringify([...sources]);
+  if(box.dataset.signature===signature)return;
+  box.dataset.signature=signature;box.hidden=!sources.size;
+  box.dataset.primary=sources.keys().next().value||'';
+  let select=box.querySelector('select');
+  if(sources.size<2){
+    select?.parentElement.remove();
+    return;
+  }
+  if(!select){
+    select=el('select');select.setAttribute('aria-label','选择来源资料');
+    const field=el('label'),caption=el('span');field.append(caption,select);box.prepend(field);
+  }
+  const previous=select.value;
+  select.previousElementSibling.textContent='关联来源资料（'+sources.size+' 份）';
+  select.replaceChildren();
+  for(const [job,filename] of sources)select.add(new Option(filename?filename+' · '+job:'任务 '+job,job));
+  select.value=sources.has(previous)?previous:box.dataset.primary;
+}
+function outboxSourceControl(item,buttonText,active) {
+  const box=el('div',undefined,'outbox-sources'),open=el('button',buttonText,'text-button');
+  open.type='button';open.onclick=()=>{
+    if(!active()||!box.isConnected)return;
+    const job=box.querySelector('select')?.value||box.dataset.primary;
+    if(job){selected=job;return show('job');}
+  };
+  box.append(open);refreshOutboxSources(box,item);return box;
+}
+function validDate(value) {
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;
+  const stamp=Date.parse(value+'T00:00:00Z');
+  return Number.isFinite(stamp)&&new Date(stamp).toISOString().slice(0,10)===value;
+}
+function followupIndexLabel(item) {
+  return '来源就诊日期：'+(validDate(item.index_date)?item.index_date:'未记录');
+}
+function completionNeedsReview(item) {
+  return item.completion_review==='unverified'||(item.status==='completed'&&item.completion_review!=='verified');
+}
+function completionReviewNote(item) {
+  return item.status==='completed'?'队列保留原完成记录。当前复诊依据待核实，请核对归档资料。':'完成依据待核实。请核对当前患者在随访窗口内的已审核复诊记录。';
+}
+function setFollowupBadge(badge,item,unsynced=false) {
+  const verified=item.status==='completed'&&!completionNeedsReview(item);
+  const label=item.status==='completed'&&!verified?'完成依据待核实':outboxStates[item.status]||'状态未识别';
+  const bindingNote=item.status==='pending_send'&&item.pending_send_gate==='mismatch'?' · 关联待核对':'';
+  badge.textContent=(unsynced?'保存状态：':'')+label+bindingNote+(unsynced?'（未同步）':'');
+  badge.className='badge '+(unsynced||item.status==='cancelled'?'muted':verified?'success':'');
+}
+function replaceOutboxCard(card,item,hasHistory=Boolean(card.querySelector('.outbox-link-history'))) {
+  const next=renderOutboxCard(item,hasHistory);
+  const previous=card.querySelector('.outbox-sources select')?.value;
+  const picker=next.querySelector('.outbox-sources select');
+  if(picker&&[...picker.options].some(option=>option.value===previous))picker.value=previous;
+  card.replaceWith(next);return next;
+}
+const pendingTaskErrors={
+  'Clinical follow-up Task is cancelled':'cancelled',
+  'Clinical follow-up Task is not active':'inactive',
+  'Clinical follow-up Task does not match this patient and index visit':'mismatch',
+  'Clinical follow-up Task could not be verified':'unverified'
+};
+const relinkTaskStates={requested:'待随访',received:'已接收',accepted:'已接受',ready:'已就绪','in-progress':'进行中',
+  completed:'已完成',cancelled:'已取消',draft:'草稿',rejected:'已拒绝',failed:'失败','on-hold':'已暂停'};
+function outboxRelinkControl(card,item,active) {
+  const box=el('div'),open=el('button','核对待办关联','secondary');
+  const path='outbox/'+encodeURIComponent(item.id)+'/relink';
+  open.type='button';box.append(open);
+  open.onclick=()=>{
+    if(!active()||!open.isConnected||open.hidden||outboxWrites.has(item.id))return;
+    open.hidden=true;
+    const panel=el('section',undefined,'outbox-relink care-draft-conflict'),summary=el('div',undefined,'care-change');
+    const reason=el('textarea'),actions=el('div'),feedback=el('p','','form-feedback'),cancel=el('button','取消核对','text-button');
+    panel.setAttribute('aria-label','核对待办关联');panel.tabIndex=-1;feedback.setAttribute('role','status');cancel.type='button';
+    reason.rows=2;reason.maxLength=500;reason.required=true;
+    const reasonField=label('更正关联原因',reason);reasonField.hidden=true;
+    panel.append(el('h4','核对待办关联'),summary,reasonField,feedback,actions,cancel);box.append(panel);panel.focus();
+    const current=()=>active()&&panel.isConnected;
+    cancel.onclick=()=>{
+      if(!current()||cancel.disabled)return;
+      panel.remove();open.hidden=false;open.focus();
+    };
+    function failed(exception) {
+      if(!current())return;
+      const moveFocus=panel===document.activeElement||actions.contains(document.activeElement)||document.activeElement===document.body;
+      summary.replaceChildren();reason.disabled=false;cancel.disabled=false;
+      feedback.textContent=exception.technical==='Clinical follow-up Task could not be verified'?
+        '临床待办暂时无法核实，请稍后重新核对关联。':errorInfo(exception).message;
+      const retry=el('button','重新核对关联','secondary');retry.type='button';actions.replaceChildren(retry);
+      if(moveFocus)retry.focus();
+      retry.onclick=()=>{if(retry.isConnected)load();};
+    }
+    async function load() {
+      if(!current())return;
+      if(actions.contains(document.activeElement))panel.focus({preventScroll:true});
+      actions.replaceChildren();feedback.textContent='正在读取临床待办…';
+      try {
+        const p=await api(path);
+        if(!current())return;
+        if(p?.revision!==item.revision||p.patient_id!==item.patient_id||p.old_task_id!==item.task_id||
+          p.index_date!==item.index_date||!validDate(p.index_date)||!p.new_task_id||p.new_task_id===p.old_task_id||
+          !p.task_version||!Object.hasOwn(relinkTaskStates,p.task_status)||!validDate(p.window_start)||
+          !validDate(p.window_end)||p.window_end<p.window_start)throw localizedError('核对信息已变化或不完整，请刷新队列。');
+        const values=el('dl');
+        for(const [name,value] of [['患者编号',p.patient_id],['来源就诊日期',p.index_date],['原待办编号',p.old_task_id],
+          ['新待办编号',p.new_task_id],['候选待办状态',relinkTaskStates[p.task_status]],['访视窗口',p.window_start+' 至 '+p.window_end]]){
+          values.append(el('dt',name),el('dd',value));
+        }
+        summary.replaceChildren(values);
+        if(['completed','cancelled'].includes(p.task_status))summary.append(el('p','更正后刷新队列时，将根据临床记录核对并同步访视状态。','help'));
+        feedback.textContent='';reasonField.hidden=false;
+        const confirm=el('button','确认更正关联','secondary');confirm.type='button';actions.replaceChildren(confirm);
+        reason.oninput=()=>{confirm.disabled=!reason.value.trim();};reason.oninput();
+        confirm.onclick=async()=>{
+          if(!current()||!confirm.isConnected||confirm.disabled||outboxWrites.has(item.id)||!reason.value.trim())return;
+          const write={revision:p.revision,old_task_id:p.old_task_id,new_task_id:p.new_task_id,task_version:p.task_version,reason:reason.value.trim()};
+          outboxWrites.set(item.id,write);
+          confirm.disabled=cancel.disabled=reason.disabled=true;feedback.textContent='正在更正关联…';
+          card.querySelector('.outbox-form')?.dispatchEvent(new Event('outboxwritechange'));
+          try {
+            const saved=await api(path,write);
+            if(!current())return;
+            if(saved?.id!==item.id||saved.task_id!==p.new_task_id||!(saved.revision>p.revision))
+              throw localizedError('暂时无法确认更正结果，请刷新队列。');
+            const draft=outboxDrafts.get(item.id);
+            if(draft?.revision===p.revision&&Object.keys(draft.base).every(k=>saved[k]===draft.base[k]))draft.revision=saved.revision;
+            outboxRead++;
+            const moveFocus=card.contains(document.activeElement)||document.activeElement===document.body;
+            const message=saved.pending_send_gate==='open'?'待办关联已更正。':'待办关联已更正。请刷新队列核对临床状态。';
+            const next=replaceOutboxCard(card,saved),notice=el('p',message,'form-feedback');
+            notice.setAttribute('role','status');notice.tabIndex=-1;next.prepend(notice);
+            if(moveFocus)notice.focus({preventScroll:true});
+          }catch(exception){failed(exception);}
+          finally {
+            if(outboxWrites.get(item.id)===write){
+              outboxWrites.delete(item.id);visibleOutboxCard(item.id)?.querySelector('.outbox-form')?.dispatchEvent(new Event('outboxwritechange'));
+            }
+          }
+        };
+      }catch(exception){failed(exception);}
+    }
+    load();
+  };
+  return box;
+}
+function outboxLinkHistory(id,active) {
+  const panel=el('details',undefined,'outbox-link-history'),body=el('div');
+  panel.append(el('summary','待办关联更正记录'),body);
+  let generation=0;
+  async function load() {
+    const request=++generation;
+    const current=()=>active()&&panel.open&&request===generation;
+    body.replaceChildren();
+    if(!current())return;
+    const feedback=el('p','正在读取更正记录…','help');
+    feedback.setAttribute('role','status');body.append(feedback);
+    try {
+      const data=await api('outbox/'+encodeURIComponent(id)+'/history');
+      if(!current())return;
+      if(data?.item_id!==id||!Array.isArray(data.corrections))throw Error('Invalid history');
+      if(!data.corrections.length){feedback.textContent='暂无待办关联更正记录。';return;}
+      const list=el('ol',undefined,'history-list');
+      for(const row of data.corrections){
+        if(!row||!Number.isInteger(row.revision)||!['actor','at','reason','old_task_id','new_task_id'].every(k=>typeof row[k]==='string'&&row[k].trim()))
+          throw Error('Invalid correction');
+        const item=el('li');
+        item.append(el('strong','版本 '+row.revision),el('small',timeLabel(row.at)+' · 操作人 '+row.actor),
+          el('p','原待办编号：'+row.old_task_id,'resource-id'),el('p','新待办编号：'+row.new_task_id,'resource-id'),
+          el('p','更正原因：'+row.reason));
+        list.append(item);
+      }
+      body.replaceChildren(list);
+    }catch{
+      if(!current())return;
+      feedback.textContent='更正记录读取失败。';
+      const retry=el('button','重新读取','text-button');retry.type='button';retry.onclick=load;body.append(retry);
+    }
+  }
+  panel.ontoggle=load;
+  return panel;
+}
+function renderOutboxCard(item,hasHistory) {
+  const card=el('article',undefined,'outbox-card'),heading=el('div',undefined,'field-heading'),id=item.id;
+  const draft=outboxDrafts.get(id),version=sessionVersion;
+  const latest={due_date:item.due_date||'',status:item.status,message:item.message||''};
+  const active=()=>card.isConnected&&tab==='outbox'&&currentUser&&sessionVersion===version;
+  card.dataset.outboxId=id;card.dataset.revision=String(item.revision);
+  const badge=el('span'),reviewNote=el('p');
+  function updateCompletion(){
+    setFollowupBadge(badge,item);
+    const needsReview=completionNeedsReview(item);
+    reviewNote.textContent=needsReview?completionReviewNote(item):item.status==='completed'?'已关联审核通过的后续访视，保留消息草稿。此状态不代表已向患者发送。':'';
+    reviewNote.className=needsReview?'warning':'help';reviewNote.hidden=!reviewNote.textContent;
+  }
+  updateCompletion();
+  heading.append(el('h3',(item.name||'患者')+' · '+item.patient_id),badge);
+  const origin=el('p',followupIndexLabel(item),'followup-index-date');
+  card.append(heading,origin,
+    el('p','版本 '+item.revision+' · '+timeLabel(item.updated_at),'help'));
+  if(item.window_start||item.window_end) card.append(el('p','访视窗口：'+(item.window_start||'未设置')+' 至 '+(item.window_end||'未设置'),'help'));
+  const sources=outboxSourceControl(item,'查看来源与复核',active);card.append(sources);
+  if(hasHistory)card.append(outboxLinkHistory(id,active));
+  const taskHint=el('p',undefined,'help'),relink=el('div');card.append(reviewNote,taskHint,relink);
+  let syncForm,relinkKey='';
+  card.setTaskGate=gate=>{
+    item.pending_send_gate=gate;
+    setFollowupBadge(badge,item);
+    let note='';
+    if(!item.task_id)note='资料复核归档后，才能设为待发送。';
+    else if(gate==='cancelled')note='临床待办已取消，不能设为待发送。';
+    else if(gate==='inactive')note='临床待办当前状态不支持待发送。';
+    else if(gate==='mismatch')note='临床待办与本项安排的患者或起始就诊不一致，请核对关联后再设为待发送。';
+    else if(gate!=='open')note='临床待办状态尚未核实，请刷新队列后再设为待发送。';
+    taskHint.textContent=note;taskHint.hidden=!note||item.status==='completed';
+    const key=gate==='mismatch'&&item.task_id&&item.status!=='completed'?
+      JSON.stringify([item.revision,item.status,item.patient_id,item.index_date,item.task_id]):'';
+    if(key!==relinkKey){
+      relinkKey=key;relink.replaceChildren();
+      if(key)relink.append(outboxRelinkControl(card,item,active));
+    }
+    syncForm?.();
+  };
+  card.setTaskGate(item.pending_send_gate);
+  card.refreshMetadata=updated=>{
+    item=updated;
+    updateCompletion();
+    const label=followupIndexLabel(item);
+    if(origin.textContent!==label)origin.textContent=label;
+    refreshOutboxSources(sources,item);
+    card.setTaskGate(item.pending_send_gate);
+  };
+  function resolve(body) {
+    if(!active()||outboxWrites.has(id))return;
+    if(body)outboxDrafts.set(id,{base:latest,revision:item.revision,body:{...body,reason:draft.body.reason}});
+    else outboxDrafts.delete(id);
+    const next=replaceOutboxCard(card,item);
+    const focus=next.querySelector('input')||next.querySelector('h3');
+    if(focus.matches('h3'))focus.tabIndex=-1;
+    focus.focus({preventScroll:true});
+  }
+  if(item.status==='completed') {
+    card.append(el('p','计划日期：'+item.due_date),el('blockquote',item.message,'quote'));
+    if(draft){
+      const panel=el('aside',undefined,'local-review-draft outbox-completed-draft'),values=el('dl');
+      panel.append(el('h5','未保存的本地草稿'),el('p','此项访视已完成。本地草稿基于版本 '+draft.revision+'，可核对后放弃。','help'));
+      for(const [key,name] of Object.entries(outboxFieldNames))values.append(el('dt',name),el('dd',outboxValue(key,draft.body[key])));
+      const discard=el('button','放弃本地草稿','text-button');discard.type='button';discard.onclick=()=>resolve(null);
+      panel.append(values,discard);card.append(panel);
+    }
+    return card;
+  }
+  if(draft&&draft.revision!==item.revision){
+    const panel=recordDraftConflict(draft,latest,item.revision,resolve,outboxFieldNames,outboxValue);
+    panel.classList.add('outbox-draft-conflict');
+    panel.lastElementChild.before(el('p','本次修改原因：'+outboxValue('reason',draft.body.reason),'quote'));
+    card.append(panel);return card;
+  }
+  const values=draft?.body||latest,form=el('form',undefined,'outbox-form'),date=el('input'),status=el('select');
+  date.type='date';date.value=values.due_date;date.required=true;
+  for(const value of ['draft','pending_send','cancelled']) {
+    status.append(new Option(outboxStates[value],value));
+  }
+  status.value=values.status;
+  const pair=el('div',undefined,'value-unit');pair.append(label('计划日期',date),label('队列状态',status));
+  const message=el('textarea');message.rows=4;message.value=values.message;message.required=true;message.maxLength=2000;
+  const reason=el('textarea');reason.rows=2;reason.required=true;reason.maxLength=500;reason.value=values.reason||'';
+  reason.placeholder='记录本次调整的原因';
+  const save=el('button','保存随访安排','secondary'),discard=el('button','放弃本地草稿','text-button');
+  save.type='submit';discard.type='button';discard.onclick=()=>resolve(null);
+  const feedback=el('div','','form-feedback');feedback.setAttribute('role','status');
+  const dirty=el('p','有未保存的调整','help');
+  form.append(pair,label('消息草稿',message),label('修改原因',reason),dirty,save,discard,feedback);
+  const body=()=>({due_date:date.value,status:status.value,message:message.value,reason:reason.value});
+  function sync(){
+    const saving=outboxWrites.has(id);
+    for(const control of form.elements)control.disabled=saving;
+    const blocked=!item.task_id||item.pending_send_gate!=='open';
+    status.querySelector('option[value="pending_send"]').disabled=blocked;
+    save.disabled=saving||(blocked&&status.value==='pending_send');
+    dirty.hidden=discard.hidden=!outboxDrafts.has(id);
+  }
+  form.oninput=form.onchange=()=>{
+    if(!active()||outboxWrites.has(id))return;
+    const edit=body();
+    if(edit.reason||Object.keys(latest).some(key=>edit[key]!==latest[key]))outboxDrafts.set(id,{revision:item.revision,base:latest,body:edit});
+    else outboxDrafts.delete(id);
+    sync();
+  };
+  syncForm=sync;form.addEventListener('outboxwritechange',sync);sync();
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(!active()||save.disabled||outboxWrites.has(id)||!form.reportValidity())return;
+    const submitted={revision:item.revision,base:latest,body:body()};
+    outboxDrafts.set(id,submitted);outboxWrites.set(id,submitted);sync();feedback.textContent='正在保存…';
+    let saved,conflict=false;
+    try {
+      saved=await api('outbox/'+encodeURIComponent(id),{revision:submitted.revision,...submitted.body});
+      if(outboxWrites.get(id)!==submitted)return;
+      if(outboxDrafts.get(id)===submitted)outboxDrafts.delete(id);
+      const visible=visibleOutboxCard(id);
+      if(visible&&saved?.id===id&&Number(saved.revision)>=Number(visible.dataset.revision))replaceOutboxCard(visible,saved);
+    } catch(exception) {
+      if(outboxWrites.get(id)!==submitted||tab!=='outbox')return;
+      const target=visibleOutboxCard(id)?.querySelector('.form-feedback');
+      if(target){feedbackError(target,exception,' 当前输入已保留。');target.className='form-feedback error';}
+      if(Object.hasOwn(pendingTaskErrors,exception.technical)){
+        const visible=visibleOutboxCard(id);
+        if(visible?.dataset.revision===String(submitted.revision))visible.setTaskGate(pendingTaskErrors[exception.technical]);
+        return;
+      }
+      conflict=exception.status===409;
+      if(!conflict)return;
+    } finally {
+      if(outboxWrites.get(id)===submitted){
+        outboxWrites.delete(id);visibleOutboxCard(id)?.querySelector('form')?.dispatchEvent(new Event('outboxwritechange'));
+      }
+    }
+    if(tab==='outbox'&&currentUser&&sessionVersion===version){
+      try {await renderOutbox();}
+      catch {
+        const notice=$('outbox_sync');
+        if(notice){notice.hidden=false;notice.textContent=conflict?'队列刷新失败，当前输入已保留。请再次点击刷新。':'随访安排已保存，队列刷新失败。请点击刷新查看最新状态。';}
+      }
+    }
+  };
+  card.append(form);return card;
+}
+async function renderOutbox() {
+  const request=++outboxRead,version=viewVersion,session=sessionVersion;
+  const current=()=>request===outboxRead&&version===viewVersion&&session===sessionVersion&&tab==='outbox'&&currentUser;
+  let response;
+  try {response=await api('outbox');}catch(exception){if(current())throw exception;return;}
+  if(!current())return;
+  let rows=$('outbox_items');
+  if(!rows){
+    const notice=el('p','','warning'),empty=el('p','暂无随访草稿。上传含患者编号与就诊日期的资料后，草稿会显示在这里。','empty');
+    notice.id='outbox_sync';notice.setAttribute('role','status');empty.id='outbox_empty';
+    rows=el('div');rows.id='outbox_items';
+    const refresh=async()=>{
+      try {await renderOutbox();}
+      catch {notice.hidden=false;notice.textContent='队列刷新失败，当前输入已保留。请再次点击刷新。';}
+    };
+    $('content').replaceChildren(pageHeading('待发送队列',refresh),
+      el('p','检查单和病例提取后生成草稿；复核归档后，关联实际访视待办并进入待发送状态。当前仅保存安排与文案。','help'),notice,empty,rows);
+  }
+  const notice=$('outbox_sync');notice.hidden=!response.sync_error;
+  notice.textContent=response.sync_error?'访视状态暂未同步，以下为已保存的队列。稍后刷新后再核对完成状态。':'';
+  $('outbox_empty').hidden=Boolean(response.items.length);
+  const hasHistory=response.task_link_history===true;
+  const existing=new Map([...rows.children].map(card=>[card.dataset.outboxId,card]));
+  const focused=document.activeElement;
+  for(const [index,item] of response.items.entries()){
+    let card=existing.get(item.id);existing.delete(item.id);
+    if(!card)card=renderOutboxCard(item,hasHistory);
+    else if(card.dataset.revision!==String(item.revision)||Boolean(card.querySelector('.outbox-link-history'))!==hasHistory)card=replaceOutboxCard(card,item,hasHistory);
+    else card.refreshMetadata(item);
+    if(rows.children[index]!==card)rows.insertBefore(card,rows.children[index]||null);
+  }
+  for(const removed of existing.values())removed.remove();
+  if(rows.contains(focused)&&document.activeElement!==focused)focused.focus({preventScroll:true});
 }
 function metric(title,value) {
   const item=el('div',undefined,'metric');
@@ -1643,9 +2539,34 @@ function newAccountForm(container,onCreated) {
   };
   container.append(form);
 }
+function adminExportControl(name,kind,active) {
+  const item=el('div',undefined,'admin-export-item'),action=el('button',name,'secondary');
+  const status=el('span',undefined,'help');
+  action.type='button';status.setAttribute('role','status');item.append(action,status);
+  const current=()=>active()&&item.isConnected;
+  action.onclick=async()=>{
+    if(action.disabled||!current()) return;
+    action.disabled=true;status.textContent='正在准备并校验文件…';
+    try {
+      const result=await api('admin/export/'+kind+'/prepare',{});
+      if(!current()) return;
+      if(typeof result?.export_id!=='string'||!/^[0-9a-f]{32}$/.test(result.export_id)) throw localizedError('下载标识无效，请重新准备文件。');
+      const link=el('a');link.href='/api/admin/export/prepared/'+result.export_id;link.download='';
+      link.hidden=true;item.append(link);link.click();link.remove();
+      action.textContent=name;status.textContent='已交给浏览器下载。';
+    } catch(exception) {
+      if(current()) {action.textContent='重试'+name;status.textContent=errorInfo(exception).message;}
+    } finally {
+      if(current()) action.disabled=false;
+    }
+  };
+  return item;
+}
 async function renderAdmin() {
+  const session=sessionVersion,view=viewVersion;
+  const active=()=>currentUser?.role==='admin'&&tab==='admin'&&session===sessionVersion&&view===viewVersion;
   const results=await Promise.allSettled([api('admin/overview'),api('admin/users')]);
-  if(tab!=='admin'||!currentUser||currentUser.role!=='admin') return;
+  if(!active()) return;
   const box=$('content');box.replaceChildren(pageHeading('管理总览',()=>show('admin')));
   if(results[0].status==='fulfilled') {
     const overview=results[0].value, metrics=el('div',undefined,'metrics');
@@ -1667,7 +2588,10 @@ async function renderAdmin() {
     el('p','数据库包含资料处理、复核及随访队列。资料包另外包含原始上传文件与临床资源，均保存在本机。','help'));
   const downloads=el('div',undefined,'download-actions');
   for(const [name,path] of [['下载数据库（SQLite）','database'],['下载业务资料包（ZIP）','archive']]) {
-    const link=el('a',name,'button-link');link.href='/api/admin/export/'+path;link.download='';downloads.append(link);
+    if(preparedExportsAvailable) downloads.append(adminExportControl(name,path,active));
+    else {
+      const link=el('a',name,'button-link');link.href='/api/admin/export/'+path;link.download='';downloads.append(link);
+    }
   }
   exports.append(downloads,el('p','导出不包含账户密码、登录会话和服务凭据；资料包不是整个系统的完整备份。','help'));box.append(exports);
   const accounts=el('section',undefined,'admin-section');accounts.append(el('h3','账户管理'));
@@ -1807,7 +2731,17 @@ function signedOut(message='') {
   registryRequest++;registryPatients=[];registryLoaded=false;uploadPatient=null;registryQuery='';overviewSource='registry';patientCreating=false;
   stopUploads();uploadBatch=[];renderUploads();
   sessionVersion++;viewVersion++;overviewFetchVersion++;overviewCache=null;overviewPending=null;overviewFilter='all';overviewQuery='';workbenchTab='job';activePatientId=null;
-  currentUser=null;selected=null;signature='';tab='job';drafts.clear();careDrafts.clear();
+  currentUser=null;selected=null;signature='';tab='job';pendingReviewWrite=null;drafts.clear();careDrafts.clear();pendingCareWrites.clear();
+  outboxDrafts.clear();outboxWrites.clear();outboxRead++;
+  queueCursors=[''];queueNext='';queueSignature='';queueRequest++;queueLoading='';queueState='';
+  $('queue_show_ids').checked=false;
+  queueSearch=null;pendingQueueSearch=null;
+  $('queue_search_form').reset();$('queue_filename').setCustomValidity('');$('queue_search_form').hidden=true;
+  $('queue_search_mode_field').hidden=true;updateQueueSearchInput();
+  $('queue_search_scope').textContent='';$('queue_search_scope').hidden=true;
+  $('queue_state').length=1;$('queue_state').value='';$('queue_state_field').hidden=true;$('jobs').removeAttribute('aria-busy');
+  $('queue_pager').hidden=true;$('queue_pager').removeAttribute('aria-busy');$('queue_page').textContent='';
+  $('queue_feedback').replaceChildren();$('queue_feedback').hidden=true;
   for(const dialog of document.querySelectorAll('dialog.source-dialog'))dialog.close();
   $('workspace').hidden=true;$('auth_shell').hidden=false;$('logout').hidden=true;$('account_button').hidden=true;
   $('tab_admin').hidden=true;$('jobs').replaceChildren();$('count').textContent='';$('content').replaceChildren();
@@ -1818,7 +2752,7 @@ function signedOut(message='') {
 }
 async function signedIn(user) {
   authVersion++;stopRecovery();$('auth_password').value='';$('auth_confirm').value='';
-  sessionVersion++;currentUser=user;
+  sessionVersion++;currentUser=user;canManageApiBindings=false;preparedExportsAvailable=false;
   $('auth_shell').hidden=true;$('workspace').hidden=false;$('logout').hidden=false;$('account_button').hidden=false;
   $('tab_admin').hidden=user.role!=='admin';$('auth_feedback').textContent='';
   await health();await refreshRegistry();await routeFromHash();await list();
@@ -2037,6 +2971,23 @@ async function health() {
   try {
     const status=await api('status');if(!currentUser||version!==sessionVersion) return;
     fields=status.fields||{};demo=status.mode==='synthetic-demo';documentMode=status.document_mode||'synthetic';
+    outpatientIntakeAvailable=status.outpatient_intake===true;
+    localDirectoryIntakeAvailable=status.local_directory_intake===true;
+    canManageApiBindings=status.can_manage_api_bindings===true;
+    preparedExportsAvailable=status.prepared_exports===true;
+    if(status.queue_filename_search===true){
+      const supportsId=status.queue_job_id_search===true;
+      $('queue_search_form').hidden=false;$('queue_search_mode_field').hidden=!supportsId;
+      $('queue_search_form').setAttribute('aria-label',supportsId?'查找队列任务':'按文件名查找任务');
+      updateQueueSearchInput();
+    }
+    if($('queue_state_field').hidden&&Array.isArray(status.queue_states)){
+      const select=$('queue_state');
+      for(const [value,label] of Object.entries(states)){
+        if(status.queue_states.includes(value))select.add(new Option(label,value));
+      }
+      $('queue_state_field').hidden=select.length===1;
+    }
     $('model').textContent=demo?'固定候选 · 合成演示 · 不调用模型':status.model_ready?status.model+' · 本机就绪':'本地模型尚未就绪，提取任务可重试';
     $('ocr').textContent=demo?'OCR 未启用 · 固定候选演示':status.ocr_ready?'OCR · 本机就绪':'OCR 尚未就绪，扫描件暂不可提取';
     $('operator').textContent=(currentUser.username||status.operator||'本地操作员')+' · '+roleLabel(currentUser.role);
@@ -2044,11 +2995,11 @@ async function health() {
     const synthetic=documentMode==='synthetic';
     $('synthetic_label').hidden=!synthetic;$('synthetic').required=synthetic;$('local_processing').hidden=synthetic;
     $('upload_title').textContent=synthetic?'上传合成资料':'上传检查单或病例';
-    $('mode_notice').textContent=synthetic?'本机合成演示 · 仅接收标记 SJD-SYNTHETIC 的虚构资料 · 随访暂不发送':'资料在本机处理 · 有问题再处理，统一确认归档 · 随访消息保留在待发送队列';
+    $('mode_notice').textContent=synthetic?'本机演示库 · 请使用虚构资料 · 随访暂不发送':'资料在本机处理 · 有问题再处理，统一确认归档 · 随访消息保留在待发送队列';
     $('footer_note').textContent=synthetic?'合成开发验证 · 当前会话留痕 · 人工复核后归档':'本机处理 · 原文与更正历史保留 · 人工复核后归档';
   } catch(exception) {feedbackError($('model'),exception);}
 }
 await checkAuth();
-setInterval(()=>{if(currentUser&&!busy) list();},3000);
+setInterval(()=>{if(currentUser&&!pendingReviewWrite) list();},3000);
 setInterval(health,30000);
 

@@ -15,12 +15,23 @@ from .inheritance import (
     load_bundle, read_frozen, template_bundle, validate_bundle, verify_frozen,
 )
 from .dashboard_inheritance import render_inheritance
+from .comparison_scope import calculation_scope
+from .cohort_overlap import cohort_overlap
+from .visit_completeness import completeness_report
+
+
+def _frozen_input_for_export(input_dir: Path, output: Path) -> dict:
+    """Keep generated files outside the directory covered by the input manifest."""
+    bundle = read_frozen(input_dir)
+    if output.resolve().is_relative_to(input_dir.resolve()):
+        raise InheritanceError("OUTPUT_INSIDE_FROZEN_PACKAGE")
+    assert_output_allowed(bundle, output)
+    return bundle
 
 
 def build_inheritance(input_dir: Path, output: Path) -> dict:
     """Render the same verified snapshot; never reopen a case file after review."""
-    bundle = read_frozen(input_dir)
-    assert_output_allowed(bundle, output)
+    bundle = _frozen_input_for_export(input_dir, output)
     page = render_inheritance(bundle, build_view(bundle))
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("x", encoding="utf-8", newline="\n") as handle:
@@ -91,6 +102,15 @@ def _parser() -> argparse.ArgumentParser:
     inheritance_build = subparsers.add_parser("inheritance-build", help="Render a verified local case workspace")
     inheritance_build.add_argument("--input-dir", type=Path, required=True)
     inheritance_build.add_argument("--output", type=Path, required=True)
+    scope = subparsers.add_parser("inheritance-scope", help="Export adjacent comparison denominators and decisions")
+    scope.add_argument("--input-dir", type=Path, required=True)
+    scope.add_argument("--output", type=Path, required=True)
+    comparison = subparsers.add_parser("inheritance-cohorts", help="Compare patient rules in one verified snapshot")
+    comparison.add_argument("--input-dir", type=Path, required=True)
+    comparison.add_argument("--output", type=Path, required=True)
+    completeness = subparsers.add_parser("inheritance-completeness", help="Export prescription visit documentation coverage")
+    completeness.add_argument("--input-dir", type=Path, required=True)
+    completeness.add_argument("--output", type=Path, required=True)
     return parser
 
 
@@ -135,6 +155,23 @@ def main() -> int:
             summary = verify_frozen(args.input_dir)
         elif args.command == "inheritance-build":
             summary = build_inheritance(args.input_dir, args.output)
+        elif args.command in ("inheritance-scope", "inheritance-cohorts", "inheritance-completeness"):
+            bundle = _frozen_input_for_export(args.input_dir, args.output)
+            if args.command == "inheritance-scope":
+                view = build_view(bundle)
+                result = calculation_scope(bundle, view["pairs"], view["validation"]["content_sha256"])
+                summary = {"gate": "PASS", "visit_pairs": result["visit_pairs"]["total"],
+                           "retained_doses": result["retained_doses"]["total"]}
+            elif args.command == "inheritance-cohorts":
+                result = cohort_overlap(bundle, validate_bundle(bundle)["content_sha256"])
+                summary = {"gate": "PASS", "schema": result["schema"], "sizes_visible": result["sizes_visible"]}
+            else:
+                result = completeness_report(bundle, validate_bundle(bundle)["content_sha256"])
+                summary = {"gate": "PASS", "schema": result["schema"]}
+            args.output.parent.mkdir(exist_ok=True, parents=True)
+            with args.output.open("x", encoding="utf-8", newline="\n") as handle:
+                json.dump(result, handle, ensure_ascii=False, indent=2, allow_nan=False)
+                handle.write("\n")
         else:
             summary = build_dashboard(args.input_dir, args.output, args.title,
                                       privacy_policy=args.privacy_policy, min_public_n=args.min_public_n)

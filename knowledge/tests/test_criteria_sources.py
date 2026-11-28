@@ -5,11 +5,70 @@ import hashlib
 import json
 import tempfile
 import unittest
+from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urljoin
 
 from app import criteria_sources as criteria
 from app.core import ROOT
 from app.fulltext import canonical_hash
+
+
+class ReaderTags(HTMLParser):
+    def __init__(self, markup):
+        super().__init__()
+        self.elements = []
+        self.feed(markup)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        self.elements.append((tag, dict(attrs)))
+
+
+class CriteriaReaderNavigationTests(unittest.TestCase):
+    sections = ("T3_criteria_and_methods", "T3_inclusion", "T3_exclusion_and_medication_note")
+    ids = ["ft_" + digit * 24 for digit in "123"]
+
+    def setUp(self):
+        self.source = {"id": criteria.SOURCE_ID, "criteria_bundle_id": criteria.BUNDLE_ID,
+                       "criteria_complete": True, "required_chunk_ids": self.ids, "title": "Synthetic <title>"}
+        self.section = {"source_id": criteria.SOURCE_ID, "html_table_id": "T3",
+                        "section_id": self.sections[0], "locator": "Table 3", "text": "Synthetic <content>"}
+
+    def test_each_section_links_to_its_siblings_on_both_mounts(self):
+        for current, section_id in enumerate(self.sections):
+            with self.subTest(current=section_id):
+                page = criteria.render_section(self.source, {**self.section, "section_id": section_id}).decode()
+                tags = ReaderTags(page).elements
+                self.assertIn("&lt;title&gt;", page)
+                self.assertIn("&lt;content&gt;", page)
+                self.assertIn(criteria.SOURCE_URL + "#T3", [a.get("href") for t, a in tags if t == "a"])
+                self.assertEqual(sum(t == "nav" for t, _ in tags), 1)
+                items = [a for t, a in tags if a.get("aria-current") == "page" or
+                         (t == "a" and a.get("href") != criteria.SOURCE_URL + "#T3")]
+                self.assertEqual(len(items), 3)
+                for index, item in enumerate(items):
+                    self.assertEqual(item.get("aria-current") == "page", index == current)
+                    if index != current:
+                        self.assertEqual(item.get("href"), self.ids[index])
+                        for mount in ("/api/department/knowledge/section/", "/api/fulltext/section/"):
+                            self.assertEqual(urljoin(mount + self.ids[current], item["href"]), mount + self.ids[index])
+
+    def test_unusable_section_metadata_preserves_readable_original(self):
+        invalid = (
+            ({k: v for k, v in self.source.items() if k != "required_chunk_ids"}, self.section),
+            ({**self.source, "required_chunk_ids": self.ids[:2]}, self.section),
+            ({**self.source, "required_chunk_ids": [self.ids[0], self.ids[0], self.ids[2]]}, self.section),
+            ({**self.source, "required_chunk_ids": [*self.ids[:2], "../other"]}, self.section),
+            ({**self.source, "required_chunk_ids": [*self.ids[:2], None]}, self.section),
+            (self.source, {**self.section, "section_id": "T3_unrecognized"}),
+        )
+        for source, section in invalid:
+            with self.subTest(ids=source.get("required_chunk_ids"), section=section["section_id"]):
+                page = criteria.render_section(source, section).decode()
+                self.assertIn("Synthetic &lt;content&gt;", page)
+                links = [a.get("href") for t, a in ReaderTags(page).elements if t == "a"]
+                self.assertEqual(links, [criteria.SOURCE_URL + "#T3"])
 
 
 @unittest.skipUnless((ROOT / criteria.SOURCE_HTML).is_file(), "Reviewed criteria source is not installed")

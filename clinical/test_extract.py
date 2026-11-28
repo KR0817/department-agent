@@ -51,10 +51,31 @@ class EvidenceTests(unittest.TestCase):
                     'facts': [{'code': 'pain', 'value': value, 'unit': '', 'quote': quote}]}]}, '2026-10-01\npain: 3')
 
     def test_conflicting_same_visit_rejected(self):
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, '^Conflicting values for the same visit and field$'):
             validate_result({'visits': [{'date': '2026-10-01', 'date_quote': '2026-10-01', 'facts': [
                 {'code': 'pain', 'value': n, 'unit': '', 'quote': 'pain: ' + n} for n in ['3', '8']]}]},
                 '2026-10-01\npain: 3\npain: 8')
+
+    def test_csv_conflict_identifies_first_accepted_and_first_conflicting_physical_lines(self):
+        header = 'patient_id,name,visit_date,event_id,code,value,unit,source_note'
+        prefix = 'SIM-1,Example,2026-10-01,morning,igg,'
+        first = prefix + '18.20,g/L,first'
+        repeated = prefix + '18.20,g/L,repeated'
+        lines = ['# SJD-SYNTHETIC', '', header, 'SIM-1,Example,2026-10-01,evening,igg,20,g/L,',
+                 '# source comment', first, '', repeated, 'SIM-1,Example,2026-10-02,morning,igg,16,g/L,']
+        for changed in ['19.10,g/L', '18.2,g/L', '18.20,mg/L']:
+            with self.subTest(changed=changed):
+                with self.assertRaises(ValueError) as error:
+                    extract_csv('\r\n'.join([*lines, prefix + changed + ',conflict', prefix + '30,g/L,later']))
+                self.assertEqual(str(error.exception), 'CSV conflict for field igg on lines 6 and 10')
+
+        result = extract_csv('\r\n'.join(lines))
+        groups = {(v['date'], v['event_id']): v['facts'] for v in result['visits']}
+        self.assertEqual({key: [(f['value'], f['unit']) for f in facts] for key, facts in groups.items()},
+                         {('2026-10-01', 'morning'): [('18.20', 'g/L')],
+                          ('2026-10-01', 'evening'): [('20', 'g/L')],
+                          ('2026-10-02', 'morning'): [('16', 'g/L')]})
+        self.assertEqual(groups['2026-10-01', 'morning'][0]['quote'], repeated)
 
     def test_csv_preserves_missing_and_lexical_values(self):
         result = extract_csv('# SJD-SYNTHETIC\npatient_id,name,visit_date,code,value,unit\nSIM-1,Example,2026-10-01,igg,18.20,g/L')

@@ -80,10 +80,31 @@ Downloads contain the question, validated result, model-call receipts, workflow
 and prompt versions, request/index/result hashes and review timestamp. Keep local
 outputs outside a public Git repository.
 
-Jobs and results are account-scoped memory only: up to 16 finished results,
-30-minute expiration, lost on service restart. The browser's current result stays
-until its page/session state is cleared. Use the explicit download to keep a
-report. This is not database-backed report history or LangGraph checkpoint resume.
+The live job service keeps up to 16 finished results in process memory for up
+to 30 minutes. The workbench also stores account-scoped history in a local
+SQLite database, retaining the latest 16 records per account for up to 24
+hours. In Knowledge, choose recent expert collaborations and open a record.
+Each role shows its saved outcome and any recorded start offset and elapsed
+time. An interrupted call may have unconfirmed delivery. Reading history
+checks the bound sources and opens the saved report without replaying the
+request. Download the selected record to retain its original JSON.
+
+In the saved synthesis or a pharmacy concern, select a listed claim to
+move to its statement in the original role's report. The destination
+shows the recorded claim ID and evidence basis. A source claim can also
+show its quotation and local reader link. The selections keep their saved
+order. If an older record lacks a unique target, its reference ID remains
+visible for manual review.
+
+If a saved record reports that its source cannot be verified, the list of
+recent collaborations remains available. Check the indexed original and,
+for all-Kimi records, the local permission for each cited passage. Reopen
+the record with **Recheck this record** beside the error once the original
+or permission has been restored. This action repeats the signed-in detail
+read. If the conflict persists, the action stays available while the
+detail and download remain unavailable. A successful recheck opens the
+saved report. Its JSON download reflects the detail that was open when it
+was saved.
 
 ## Configuration and API
 
@@ -101,6 +122,19 @@ Synthetic-demo mode does not run medical inference.
 - `GET /api/department/knowledge/collaborations/{id}`: authenticated owner-only progress
   and result; expired/unknown/cross-account IDs return 404.
 - `POST /api/department/knowledge/collaborations/{id}/cancel`: body `{}`.
+- `GET /api/department/knowledge/expert-history` lists recent records for
+  the signed-in account. The list contains only job ID, subject, creation
+  time and status.
+- `GET /api/department/knowledge/expert-history/{id}` returns the saved
+  detail and its current source links. Changed source bytes, bindings or
+  all-Kimi passage permission return HTTP 409 with
+  `historical_source_changed`. Other accounts receive HTTP 404.
+
+In Knowledge, open recent expert collaborations and select a running record.
+Use “刷新本条进度” to read its latest saved checkpoint. The list row,
+role reports, recorded timings and JSON download then reflect that checkpoint.
+When the job finishes, its final status replaces the running label.
+Reading history is separate from starting or cancelling a collaboration.
 
 See [the v3 all-Kimi contract](All-Kimi-Expert-Tech-Spec.md),
 [the v2 hybrid contract](Hybrid-Expert-Tech-Spec.md),

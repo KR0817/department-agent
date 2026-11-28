@@ -5,6 +5,7 @@ import json
 import math
 import re
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 
 from app.core import ROOT, parse_json
@@ -214,6 +215,13 @@ def load_combined_index(sidecar_path=None, *, include_criteria=True):
     return _with_criteria(result, include_criteria)
 
 
+@lru_cache(maxsize=8192)
+def _lexical_stats(snapshot, text):
+    """Cache only per-passage statistics; ranking depends on the selected scope."""
+    counts = Counter(tokens(text))
+    return counts, sum(counts.values())
+
+
 def retrieve(index, question, disease="all", source_id="all", limit=8):
     """Lexical ranking only; no positive result without an overlapping term."""
     if not isinstance(question, str) or not question.strip() or len(question) > 1000 or not isinstance(disease, str) or disease not in {"all", "ra", "sjd", "gout"} or not isinstance(source_id, str) or type(limit) is not int or not 1 <= limit <= 12:
@@ -240,16 +248,15 @@ def retrieve(index, question, disease="all", source_id="all", limit=8):
     candidates = [c for c in index["chunks"] if c.get("retrieval_eligible", False)
         and (source_id == "all" or c["source_id"] == source_id)
         and (disease == "all" or sources[c["source_id"]]["disease"] == disease)]
-    counts = [Counter(tokens(c["text"])) for c in candidates]
-    df = Counter(t for terms in counts for t in terms if t in query)
-    average = sum(sum(c.values()) for c in counts) / max(len(counts), 1)
+    stats = [_lexical_stats(index.get("sha256"), c["text"]) for c in candidates]
+    df = Counter(t for terms, _ in stats for t in query.intersection(terms))
+    average = sum(length for _, length in stats) / max(len(stats), 1)
     ranked = []
-    for chunk, terms in zip(candidates, counts):
+    for chunk, (terms, length) in zip(candidates, stats):
         common = query & terms.keys()
         if not common:
             continue
-        length = sum(terms.values())
-        score = sum(math.log(1 + (len(counts)-df[t]+0.5)/(df[t]+0.5)) *
+        score = sum(math.log(1 + (len(stats)-df[t]+0.5)/(df[t]+0.5)) *
                     (terms[t]*2.2)/(terms[t]+1.2*(0.25+0.75*length/max(average,1))) for t in common)
         ranked.append((score, chunk))
     ranked.sort(key=lambda item: (-item[0], item[1]["id"]))

@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import json
 import pathlib
 import sqlite3
@@ -40,6 +41,40 @@ class RecoveryTests(unittest.TestCase):
 
     def snapshot(self):
         return recovery.backup(self.source, self.root / 'snapshot', writers_stopped=True)
+
+    def test_outpatient_source_damage_predating_a_snapshot_is_detected_on_all_paths(self):
+        content = b'Invented original'
+        digest = hashlib.sha256(content).hexdigest()
+        with contextlib.closing(sqlite3.connect(self.source / 'jobs.sqlite')) as con, con:
+            con.execute('CREATE TABLE outpatient_sources(sha TEXT PRIMARY KEY, content BLOB)')
+            con.execute('CREATE TABLE outpatient_previews(id TEXT PRIMARY KEY, sha TEXT)')
+            con.execute('CREATE TABLE outpatient_notes(preview_id TEXT, sha TEXT)')
+            con.execute('INSERT INTO outpatient_sources VALUES (?,?)', (digest, content))
+            con.execute("INSERT INTO outpatient_previews VALUES ('reviewed',?)", (digest,))
+            con.execute("INSERT INTO outpatient_notes VALUES ('reviewed',?)", (digest,))
+        for case, update, value, reason in (
+            ('bytes', 'UPDATE outpatient_sources SET content=?', b'Invented origina!', 'content digest'),
+            ('source', 'UPDATE outpatient_previews SET sha=?', 'absent', 'preview source'),
+            ('preview', 'UPDATE outpatient_notes SET preview_id=?', 'absent', 'note binding'),
+            ('binding', 'UPDATE outpatient_notes SET sha=?', 'different', 'note binding'),
+        ):
+            with self.subTest(case=case):
+                prior = self.root / ('prior-' + case)
+                snapshot, restored = self.root / ('snapshot-' + case), self.root / ('restored-' + case)
+                with contextlib.closing(sqlite3.connect(self.source / 'jobs.sqlite')) as con, con:
+                    con.execute('UPDATE outpatient_sources SET content=?', (content,))
+                    con.execute('UPDATE outpatient_previews SET sha=?', (digest,))
+                    con.execute("UPDATE outpatient_notes SET preview_id='reviewed', sha=?", (digest,))
+                    con.execute(update, (value,))
+                # The v1 writer originally signed the rows without checking these relationships.
+                with patch.object(recovery, 'verify_outpatient_snapshot'):
+                    recovery.backup(self.source, prior, writers_stopped=True)
+                for operation in (lambda: recovery.backup(self.source, snapshot, writers_stopped=True),
+                                  lambda: recovery.validate_backup(prior), lambda: recovery.restore(prior, restored)):
+                    with self.assertRaisesRegex(ValueError, reason):
+                        operation()
+                self.assertFalse(snapshot.exists())
+                self.assertFalse(restored.exists())
 
     def test_roundtrip_restores_files_review_audit_partial_progress_and_fhir(self):
         manifest = self.snapshot()

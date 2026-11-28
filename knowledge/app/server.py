@@ -19,7 +19,7 @@ from app.review import review_packet, sanitized_receipt
 from app.answer_audit import audit_answer, segment_answer
 from app.library import public_inventory
 
-STATIC = ROOT / "app" / "static"
+STATIC = Path(__file__).resolve().parent / "static"
 ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css"), "/zh.json": ("zh.json", "application/json")}
 MAX_BODY = 32768
 MAX_REJECT_DRAIN = MAX_BODY * 2

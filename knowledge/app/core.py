@@ -3,12 +3,14 @@
 import copy
 import hashlib
 import json
+import os
 import re
 from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
-ROOT = Path(__file__).resolve().parents[1]
+CODE_ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ.get("DEPARTMENT_KNOWLEDGE_DATA_ROOT") or CODE_ROOT).resolve()
 DISEASES = {"all", "ra", "sjd", "gout"}
 SOURCE_STATES = {"active", "retracted", "corrected_unreviewed", "unavailable"}
 RISK_WORDS = (

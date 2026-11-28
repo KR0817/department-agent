@@ -11,16 +11,17 @@ from typing import Annotated, Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from langsmith import tracing_context
+from department_names import load_names
+from public_evidence import load_scope, passage_binding
 from pydantic import BaseModel, ConfigDict, Field
 
-from department_consultation import (ConsultationInput, DOSE, PERSONAL, UNSUPPORTED_REFERENCE, URGENT,
-                                     public_passages, select_passages)
+from department_consultation import (ConsultationInput, DOSE, IDENTIFIER, PERSONAL, UNSUPPORTED_REFERENCE, URGENT,
+                                     public_passages, rank_passages)
 from department_llm import (API_OUTPUT_TOKENS, ModelError, api_expert_completion, api_reference_completion, local_completion,
                             model_configuration, structured_content, structured_request)
 
 VERSION = 'expert-knowledge-v3'
 ROLES = ('tcm', 'evidence', 'pharmacy', 'synthesis')
-IDENTIFIER = re.compile(r'(?<!\d)1[3-9]\d{9}(?!\d)|(?<!\d)\d{17}[\dXx](?!\w)|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|(?:\u59d3\u540d|\u8eab\u4efd\u8bc1|\u4f4f\u9662\u53f7|\u75c5\u6848\u53f7)\s*[:\uff1a]')
 
 
 class ExpertInput(ConsultationInput):
@@ -87,7 +88,7 @@ ROLE_PROMPTS = {
            'with an uncertainty explanation. The evidence role separately evaluates research. Return points and uncertainties.',
     'evidence': 'ROLE: evidence. Assess only the supplied literature passages: population, design, result '
                 'and applicability when actually present. Return findings containing text and passage_id only. '
-                'Select only passages containing the subject name; the server will attach their original text. '
+                'Select only passages containing the subject name or its recorded synonym; the server will attach their original text. '
                 'Distinguish the studied formula from its component herbs: formula outcomes never establish '
                 'a component herb effect. If the subject is only in a component list, report only that mention '
                 'and its limitations. Do not attach adjacent findings or another herb risk to the subject. '
@@ -140,7 +141,7 @@ def claim_ids(reports):
     return {claim['id'] for report in reports.values() for claim in report.get('claims', [])}
 
 
-def resolve(raw, role, candidates, reports, model, subject=''):
+def resolve(raw, role, candidates, reports, model, subject='', names=None, kind=None):
     value = structured_content(raw, model)
     known = claim_ids(reports)
     if role == 'synthesis':
@@ -167,8 +168,14 @@ def resolve(raw, role, candidates, reports, model, subject=''):
             quote = claim['quote']
             if len(quote.strip()) < 12 or quote not in passages.get(claim['passage_id'], ''):
                 raise ValueError('quote_not_in_source')
-            if subject and re.sub(r'\s+', '', subject).casefold() not in re.sub(r'\s+', '', quote).casefold():
-                raise ValueError('subject_not_in_quote')
+            if subject:
+                names = names if names is not None else load_names()
+                entity = names.entity(subject)
+                if entity:
+                    if entity.kind != kind or not names.spelling(entity, quote):
+                        raise ValueError('subject_not_in_quote')
+                elif re.sub(r'\s+', '', subject).casefold() not in re.sub(r'\s+', '', quote).casefold():
+                    raise ValueError('subject_not_in_quote')
         elif re.search(r'\u300a[^\u300b]{1,80}\u300b.{0,12}(?:\u8bb0\u8f7d|\u6307\u51fa|\u8868\u660e|\u8bc1\u5b9e|\u8bc1\u660e)', claim['text']):
             raise ValueError('unsupported_evidence')
         claim.update(id=f'{role}:{number}', quote_identity='exact_match' if claim['basis'] == 'source' else 'not_applicable',
@@ -210,8 +217,11 @@ def collaborate(value, index, *, transport=None, api_transport=None, integrity=N
     check = integrity or importlib.import_module('app.extractive').check_context
     sources = {row['id']: row for row in index['sources']}
     candidates = []
+    permitted = load_scope(index['sha256']) if all_kimi else frozenset()
     started, calls, progress_lock = time.monotonic(), [], threading.Lock()
+    comparison = {key: getattr(value, key) for key in ('kind', 'subject', 'question', 'disease', 'source_id', 'index_sha256')}
     base = {'workflow': VERSION, 'prompt_sha256': PROMPT_SHA256, 'input_sha256': digest(value.model_dump()),
+            'comparison_sha256': digest(comparison),
             'index_sha256': index['sha256'], 'kind': value.kind, 'subject': value.subject,
             'provider': value.provider, 'model': remote['model'] if all_kimi else config['model'], 'engine': 'langgraph',
             'execution': 'all_kimi' if all_kimi else 'local_kimi' if hybrid else 'local', 'role_models': role_models,
@@ -231,11 +241,14 @@ def collaborate(value, index, *, transport=None, api_transport=None, integrity=N
         return {**base, 'status': 'model_unavailable', 'error': 'kimi31_required',
                 'model_called': False, 'model_calls': [], 'trace': []}
 
-    def update(stage, role=None, status=None):
+    def update(stage, role=None, status=None, checkpoint=None):
         with progress_lock:
             if role:
                 base['roles'][role] = status
-            publish({'stage': stage, 'roles': dict(base['roles']), 'role_models': role_models})
+            patch = {'stage': stage, 'roles': dict(base['roles']), 'role_models': role_models}
+            if checkpoint is not None:
+                patch['checkpoint'] = checkpoint
+            publish(patch)
 
     def intact():
         try:
@@ -244,23 +257,52 @@ def collaborate(value, index, *, transport=None, api_transport=None, integrity=N
         except (OSError, ValueError, KeyError):
             return False
 
+    try:
+        names = load_names()
+    except ValueError:
+        return {**base, 'status': 'name_index_unavailable', 'model_called': False, 'model_calls': [], 'trace': []}
+    base['name_index_version'] = names.version
+    entity = names.entity(value.subject)
+    if entity and entity.kind != value.kind:
+        return {**base, 'status': 'subject_kind_mismatch', 'model_called': False, 'model_calls': [], 'trace': []}
+
     def retrieve(state):
         nonlocal candidates
         update('retrieve')
         if stopped():
             return {'fatal': 'cancelled', 'trace': ['retrieve']}
-        matched = select_passages(index, value)
-        length, excluded_public = 0, 0
+        excluded_public = set()
+
+        def may_send(source, row):
+            if (public_source(source) and not IDENTIFIER.search(row['text'])
+                    and passage_binding(source, row) in permitted):
+                return True
+            excluded_public.add(row['id'])
+            return False
+
+        matched = rank_passages(index, value, names, limit=8, eligible_passage=may_send if all_kimi else None)
+        length = 0
+        seen = set()
+        budget = {'ranked': len(matched), 'omitted_for_budget': 0,
+                  'omitted_as_duplicate': 0, 'omitted_for_limit': 0}
         for row in matched:
-            if all_kimi and (not public_source(sources[row['source_id']]) or IDENTIFIER.search(row['text'])):
-                excluded_public += 1
+            # Recheck the ranked text returned by the independently loaded engine.
+            if all_kimi and not may_send(sources[row['source_id']], row):
                 continue
-            if length + len(row['text']) <= BUDGET['passage_characters']:
+            key = ' '.join(row['text'].split())
+            if key in seen:
+                budget['omitted_as_duplicate'] += 1
+            elif len(candidates) == 3:
+                budget['omitted_for_limit'] += 1
+            elif length + len(row['text']) > BUDGET['passage_characters']:
+                budget['omitted_for_budget'] += 1
+            else:
+                seen.add(key)
                 candidates.append(row)
                 length += len(row['text'])
-        base['retrieval_budget'] = {'included': len(candidates), 'omitted_for_budget': len(matched)-len(candidates)-excluded_public}
+        base['retrieval_budget'] = {**budget, 'included': len(candidates)}
         if all_kimi:
-            base['retrieval_budget']['omitted_for_public_scope'] = excluded_public
+            base['retrieval_budget']['omitted_for_public_scope'] = len(excluded_public)
         return {'fatal': '' if intact() else 'source_unavailable', 'trace': ['retrieve'], 'reports': {}}
 
     def run_role(role, state):
@@ -315,9 +357,14 @@ def collaborate(value, index, *, transport=None, api_transport=None, integrity=N
             try:
                 # Executor workers do not inherit contextvars automatically.
                 with tracing_context(enabled=False):
+                    if all_kimi and IDENTIFIER.search(json.dumps(content, ensure_ascii=False)):
+                        raise ModelError('public_materials_required')
+                    if progress:
+                        # Commit dispatch intent before the side effect. A crash in this
+                        # window makes provider delivery unknown, never safe to replay.
+                        bindings = {row['id']: passage_binding(sources[row['source_id']], row) for row in candidates}
+                        update(role, role, 'running', {'role': role, 'delivery': 'dispatching', 'bindings': bindings})
                     if all_kimi:
-                        if IDENTIFIER.search(json.dumps(content, ensure_ascii=False)):
-                            raise ModelError('public_materials_required')
                         response = (api_transport(request) if api_transport else api_expert_completion(
                             request, role, public_evidence_confirmed=value.public_evidence_confirmed))
                     else:
@@ -334,7 +381,8 @@ def collaborate(value, index, *, transport=None, api_transport=None, integrity=N
                     count = envelope.get(key)
                     if type(count) is int and 0 <= count <= 1000000:
                         receipt[key] = count
-            result = resolve(response['completion'], role, role_passages, visible, selected['model'], value.subject)
+            result = resolve(response['completion'], role, role_passages, visible, selected['model'], value.subject,
+                             names=names, kind=value.kind)
             receipt.update(status='completed', model_digest=response.get('model_digest'))
             if external:
                 receipt['reported_model'] = response.get('reported_model')
@@ -345,11 +393,14 @@ def collaborate(value, index, *, transport=None, api_transport=None, integrity=N
             receipt.setdefault('error', 'invalid_output')
         receipt['elapsed_seconds'] = round(time.monotonic() - began, 3)
         calls.append(receipt)
-        update(role, role, role_status)
         if stopped():
             return {'fatal': 'cancelled'}
         if not intact():
             return {'fatal': 'source_unavailable'}
+        ambiguous = receipt.get('error') == 'transport_unavailable' and receipt.get('provider_error') in (
+            None, 'api_timeout', 'api_request_failed')
+        update(role, role, role_status, {'role': role, 'delivery': 'unknown' if ambiguous else 'finished',
+                                       'receipt': receipt, 'report': result})
         patch = {'trace': [*state['trace'], role]}
         if receipt.get('error') == 'transport_unavailable':
             patch['failed_providers'] = [*state.get('failed_providers', []), selected['provider']]
@@ -400,5 +451,6 @@ def collaborate(value, index, *, transport=None, api_transport=None, integrity=N
     base.update(status=status, reports=result['reports'], synthesis=result.get('synthesis'),
                 references=public_passages(candidates, sources),
                 evidence_status='related_passages' if candidates else 'no_matching_passages')
+    base['assessment_sha256'] = digest({k: base[k] for k in ('comparison_sha256', 'execution', 'roles', 'reports', 'synthesis')})
     base['result_sha256'] = digest(base)
     return base

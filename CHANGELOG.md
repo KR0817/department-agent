@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 - 2026-11-28
+
+- Recognize outpatient TXT, PNG and JPEG files locally, review extracted fields, and file the visit with its original in the follow-up patient registry.
+- Answer departmental questions from the connected knowledge base, link to the relevant source sections, and offer Kimi for eligible public questions when a local answer is missing.
+- Bind API credentials from the workbench and display provider-specific connection errors.
+- Verify clinical originals and archived copies against their recorded hashes. Show the coverage and exclusions behind adjacent-visit prescription comparisons.
+
 ## 0.3.0 - 2026-11-05
 
 - Add a separate React/TypeScript consultation workspace with versioned draft recovery.

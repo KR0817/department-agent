@@ -11,8 +11,9 @@ import uuid
 
 
 MARKER = b'simulated\n'
+OUTPATIENT_TABLES = {'outpatient_sources', 'outpatient_previews', 'outpatient_notes'}
 DATABASES = {'jobs.sqlite': {'jobs', 'audit', 'reviews', 'publications', 'followup_outbox', 'outbox_audit',
-                             'patient_registry', 'job_patient_association', 'care_records'},
+                             'patient_registry', 'job_patient_association', 'care_records'} | OUTPATIENT_TABLES,
              'fhir.sqlite': {'resources', 'faults'}, 'demo-workflow.sqlite': {'care_records'}}
 OPTIONAL_DATABASES = {'demo-workflow.sqlite'}
 REQUIRED_TABLES = {'jobs.sqlite': {'jobs', 'audit'}, 'fhir.sqlite': {'resources'},
@@ -79,6 +80,24 @@ def _cell(value):
     return {'blob': base64.b64encode(value).decode('ascii')} if isinstance(value, bytes) else value
 
 
+def verify_outpatient_snapshot(con):
+    """Check the upload digests and both links from a filed note to its bytes."""
+    try:
+        for digest, content in con.execute('SELECT sha, content FROM outpatient_sources'):
+            if not isinstance(content, bytes) or hashlib.sha256(content).hexdigest() != digest:
+                raise ValueError('Outpatient original content digest mismatch')
+        if con.execute('''SELECT 1 FROM outpatient_previews p
+                          LEFT JOIN outpatient_sources s ON s.sha=p.sha
+                          WHERE s.sha IS NULL LIMIT 1''').fetchone():
+            raise ValueError('Outpatient preview source missing')
+        if con.execute('''SELECT 1 FROM outpatient_notes n
+                          LEFT JOIN outpatient_previews p ON p.id=n.preview_id
+                          WHERE p.id IS NULL OR n.sha IS NOT p.sha LIMIT 1''').fetchone():
+            raise ValueError('Outpatient note binding mismatch')
+    except sqlite3.DatabaseError:
+        raise ValueError('Outpatient snapshot tables could not be verified') from None
+
+
 def database_summary(path):
     """Digest allowed table rows without exposing their values in reports."""
     con = _connect(path)
@@ -91,6 +110,8 @@ def database_summary(path):
             raise ValueError('Executable database objects are not allowed')
         if con.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
             raise ValueError('SQLite integrity check failed')
+        if tables & OUTPATIENT_TABLES:
+            verify_outpatient_snapshot(con)
         summary = {}
         for name in sorted(tables):
             rows = [json.dumps([_cell(value) for value in row], ensure_ascii=True,

@@ -2,6 +2,7 @@
 import base64
 import copy
 import datetime as dt
+from functools import cache
 import hashlib
 import json
 import os
@@ -15,6 +16,7 @@ from vendor import fhir_http as http
 from extract import LABELS
 
 SYSTEM = 'https://example.invalid/sjd-agent'
+REVIEWED_VISIT_OUTPUT = 'Reviewed follow-up visit'
 http.BASE = os.environ.get('FHIR_URL', 'http://server:8103')
 LOCK = threading.RLock()
 TOKEN = None
@@ -120,17 +122,17 @@ def _checkpoint(progress, callback):
         callback(copy.deepcopy(progress))
 
 
-def _field_archive(fact, visit, event_key, patient_ref, encounter, source_hash, reviewer):
+def _field_archive(fact, visit, patient_ref, source_hash, reviewer):
     """A receipt reconciles a committed transaction even if its response was lost."""
     value = fact['value'] + (' ' + fact['unit'] if fact['unit'] else '')
     correction = fact.get('correction_of')
     revision = fact.get('revision', 0)
-    fact_key = event_key + ':' + fact['code']
+    fact_key = visit['key'] + ':' + fact['code']
     if correction:
         fact_key += ':revision:' + str(revision) + ':' + _digest([source_hash, fact.get('field_id'), correction])
     review = fact.get('review', {'actor': reviewer, 'action': 'accept'})
     receipt_key = 'receipt:' + _digest([source_hash, fact_key, revision, review, fact['quote'], value])
-    encounter_ref = 'Encounter/' + encounter['id']
+    encounter_ref = 'Encounter/' + visit['encounter']
 
     def reconciled():
         receipt = existing('Basic', receipt_key)
@@ -211,13 +213,35 @@ def _field_archive(fact, visit, event_key, patient_ref, encounter, source_hash, 
 
 
 def _supported_task(task):
-    return any(c.get('system') == SYSTEM and c.get('code') == 'visit-based-followup-v1'
-               for c in task.get('code', {}).get('coding', []))
+    code = task.get('code')
+    codings = code.get('coding') if isinstance(code, dict) else None
+    return isinstance(codings, list) and any(isinstance(c, dict) and c.get('system') == SYSTEM
+        and c.get('code') == 'visit-based-followup-v1' for c in codings)
+
+
+def _business_ids(resource):
+    identifiers = resource.get('identifier')
+    if not isinstance(identifiers, list):
+        return set()
+    return {item['value'] for item in identifiers if isinstance(item, dict)
+            and item.get('system') == SYSTEM and isinstance(item.get('value'), str)}
 
 
 def _followup_window(index_day, followup_days):
     due = dt.date.fromisoformat(index_day) + dt.timedelta(days=followup_days)
     return {'start': (due - dt.timedelta(days=14)).isoformat(), 'end': (due + dt.timedelta(days=14)).isoformat()}
+
+
+def _resolve_reviewed_visit(visit, patient_key, patient_ref, source_hash, saved_ids):
+    event_id = visit.get('event_id') or 'source-' + source_hash
+    day = visit['date']
+    key = patient_key + ':' + day + ':event:' + event_id
+    encounter = create({'resourceType': 'Encounter', 'status': 'finished', 'class': {'code': 'AMB'},
+        'subject': {'reference': patient_ref}, 'period': {'start': day}}, key)
+    if _finished_encounter_binding(encounter) == (patient_ref, _visit_day(day)):
+        if encounter['id'] == saved_ids.get(key, encounter['id']) and key in _business_ids(encounter):
+            return {'encounter': encounter['id'], 'date': day, 'event_id': event_id, 'key': key}
+    raise ValueError('Returned Encounter does not match the reviewed visit')
 
 
 def publish(candidate, source_hash, followup_days, reviewer, progress=None, on_progress=None):
@@ -232,10 +256,11 @@ def publish(candidate, source_hash, followup_days, reviewer, progress=None, on_p
         patient_key = 'patient:' + candidate['patient_id']
         index_days = [visit['date'] for visit in candidate['visits']
                       if any(not fact.get('correction_of') for fact in visit['facts'])]
+        prior_task = None
         if index_days:
             index_day = max(index_days)
             prior_task = existing('Task', patient_key + ':followup:' + index_day)
-            if prior_task and prior_task.get('restriction', {}).get('period') != _followup_window(index_day, followup_days):
+            if prior_task and _task_window(prior_task) != _followup_window(index_day, followup_days):
                 raise ValueError('Existing follow-up window differs; explicit rescheduling required')
         patient = existing('Patient', patient_key)
         if patient and patient.get('name', [{}])[0].get('text') != candidate['name']:
@@ -244,28 +269,28 @@ def publish(candidate, source_hash, followup_days, reviewer, progress=None, on_p
             patient = create({'resourceType': 'Patient', 'active': True, 'name': [{'text': candidate['name']}]}, patient_key)
         patient_ref = 'Patient/' + patient['id']
         state['patient'] = patient['id']
-        visits, eligible = [], []
-        for visit in candidate['visits']:
-            event_id = visit.get('event_id') or 'source-' + source_hash
-            event_key = patient_key + ':' + visit['date'] + ':event:' + event_id
-            encounter = create({'resourceType': 'Encounter', 'status': 'finished', 'class': {'code': 'AMB'},
-                'subject': {'reference': patient_ref}, 'period': {'start': visit['date']}}, event_key)
-            visit_receipt = {'encounter': encounter['id'], 'date': visit['date'], 'event_id': event_id, 'key': event_key}
-            visits.append(visit_receipt)
+        saved_ids = {v['key']: v['encounter'] for v in state.get('visits', []) if v.get('key') and v.get('encounter')}
+        # Validate the whole plan before committing any fields from its first visit.
+        visits = [_resolve_reviewed_visit(visit, patient_key, patient_ref, source_hash, saved_ids)
+                  for visit in candidate['visits']]
+        if prior_task:
+            _require_task_binding(prior_task, patient_ref, candidate['patient_id'], index_day)
+        state['visits'] = visits
+        eligible = []
+        for visit, visit_receipt in zip(candidate['visits'], visits, strict=True):
             for fact in visit['facts']:
-                field_id = fact.get('field_id') or _digest([event_key, fact['code']])
+                field_id = fact.get('field_id') or _digest([visit_receipt['key'], fact['code']])
                 completed = state['fields'].get(field_id, {})
                 if completed.get('state') == 'archived' and completed.get('revision') == fact.get('revision', 0):
                     # A durable checkpoint is authoritative for this frozen revision.
                     # Only ambiguous commits without it need remote reconciliation.
                     continue
-                field_state = {'state': 'pending', 'revision': fact.get('revision', 0), 'event_id': event_id,
-                               'encounter': encounter['id'], 'date': visit['date'], 'code': fact['code']}
+                field_state = {'state': 'pending', 'revision': fact.get('revision', 0), 'event_id': visit_receipt['event_id'],
+                               'encounter': visit_receipt['encounter'], 'date': visit['date'], 'code': fact['code']}
                 state['fields'][field_id] = field_state
-                state['visits'] = visits
                 _checkpoint(state, on_progress)
                 try:
-                    field_state.update(_field_archive(fact, visit, event_key, patient_ref, encounter, source_hash, reviewer))
+                    field_state.update(_field_archive(fact, visit_receipt, patient_ref, source_hash, reviewer))
                 except Exception as exc:
                     field_state.update(state='failed', error=str(exc) if isinstance(exc, (ValueError, RuntimeError)) else type(exc).__name__)
                     _checkpoint(state, on_progress)
@@ -273,30 +298,41 @@ def publish(candidate, source_hash, followup_days, reviewer, progress=None, on_p
                 _checkpoint(state, on_progress)
             if any(not f.get('correction_of') for f in visit['facts']):
                 eligible.append(visit_receipt)
-        state['visits'] = visits
         state['task_phase'] = 'pending'
         _checkpoint(state, on_progress)
         try:
             # A correction changes a fact, not the occurrence of a new reviewed visit.
             for pending in search('Task', {'patient': patient_ref, '_count': '200'}) if eligible else []:
-                if pending.get('for', {}).get('reference') != patient_ref or not _supported_task(pending):
+                if _reference(pending.get('for')) != patient_ref or not _supported_task(pending):
                     continue
-                index_day = next((i.get('valueDate') for i in pending.get('input', []) if i.get('type', {}).get('text') == 'Index visit date'), None)
-                period = pending.get('restriction', {}).get('period', {})
+                index_day = next((i.get('valueDate') for i in _typed_task_values(pending, 'input', 'Index visit date')), None)
+                period = _task_window(pending)
+                if not _visit_day(index_day) or not _visit_day(period.get('start')) or not _visit_day(period.get('end')):
+                    continue
                 visit = next((v for v in eligible if index_day and v['date'] > index_day and
                               period.get('start', '') <= v['date'] <= period.get('end', '')), None)
-                if not visit:
+                if not visit or pending.get('status') not in ('requested', 'completed'):
+                    continue
+                binding = _task_binding(pending, _read_binding_resource)
+                if binding['status'] == 'unverified':
+                    raise RuntimeError('Clinical follow-up Task sources could not be verified')
+                if binding.get('patient_id') != candidate['patient_id'] or binding.get('index_date') != index_day:
                     continue
                 target_ref = 'Encounter/' + visit['encounter']
+                has_reviewed_visit = any(
+                    isinstance(item.get('valueReference'), dict) and item['valueReference'].get('reference') == target_ref
+                    for item in _typed_task_values(pending, 'output', REVIEWED_VISIT_OUTPUT))
                 if pending['status'] == 'requested':
+                    outputs = pending.get('output', [])
+                    if not isinstance(outputs, list):
+                        raise ValueError('Existing clinical Task outputs are not a list; review the Task before retrying')
+                    if not has_reviewed_visit:
+                        pending['output'] = [*outputs, {'type': {'text': REVIEWED_VISIT_OUTPUT},
+                                                       'valueReference': {'reference': target_ref}}]
                     pending['status'] = 'completed'
-                    pending['output'] = [{'type': {'text': 'Reviewed follow-up visit'},
-                                          'valueReference': {'reference': target_ref}}]
                     request('PUT', '/fhir/R4/Task/' + pending['id'], pending,
                             {'If-Match': 'W/"' + pending['meta']['versionId'] + '"'})
-                elif pending['status'] != 'completed' or not any(
-                        item.get('type', {}).get('text') == 'Reviewed follow-up visit' and
-                        item.get('valueReference', {}).get('reference') == target_ref for item in pending.get('output', [])):
+                elif pending['status'] != 'completed' or not has_reviewed_visit:
                     continue
                 if pending['id'] not in state['matched_followups']:
                     state['matched_followups'].append(pending['id'])
@@ -306,9 +342,7 @@ def publish(candidate, source_hash, followup_days, reviewer, progress=None, on_p
             task_key = patient_key + ':followup:' + index_visit['date']
             task = existing('Task', task_key)
             window = _followup_window(index_visit['date'], followup_days)
-            if eligible and task and task.get('restriction', {}).get('period') != window:
-                raise ValueError('Existing follow-up window differs; explicit rescheduling required')
-            if eligible and not task:
+            if eligible and task is None:
                 task = create({'resourceType': 'Task', 'status': 'requested', 'intent': 'plan',
                     'code': {'coding': [{'system': SYSTEM, 'code': 'visit-based-followup-v1'}],
                              'text': 'Synthetic visit-based follow-up; no message delivery'}, 'for': {'reference': patient_ref},
@@ -316,6 +350,10 @@ def publish(candidate, source_hash, followup_days, reviewer, progress=None, on_p
                               {'type': {'text': 'Index event'}, 'valueReference': {'reference': 'Encounter/' + index_visit['encounter']}},
                               {'type': {'text': 'Selected interval days'}, 'valueInteger': followup_days}],
                     'restriction': {'period': window}}, task_key)
+            if eligible or task is not None:
+                _require_task_binding(task, patient_ref, candidate['patient_id'], index_visit['date'])
+                if eligible and _task_window(task) != window:
+                    raise ValueError('Existing follow-up window differs; explicit rescheduling required')
             state.update(task=task['id'] if task else None, task_phase='complete',
                          window_start=task['restriction']['period']['start'] if task else None,
                          window_end=task['restriction']['period']['end'] if task else None)
@@ -328,21 +366,171 @@ def publish(candidate, source_hash, followup_days, reviewer, progress=None, on_p
         return state
 
 
+def _local_reference(value, kind):
+    if not isinstance(value, str):
+        return False
+    resource, _, identity = value.partition('/')
+    return resource == kind and identity not in ('.', '..') and re.fullmatch(r'[A-Za-z0-9.-]{1,64}', identity) is not None
+
+
+def _visit_day(value, allow_timestamp=False):
+    if not isinstance(value, str):
+        return None
+    try:
+        if re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', value):
+            return dt.date.fromisoformat(value)
+        if allow_timestamp and re.fullmatch(
+                r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-](?:(?:0[0-9]|1[0-3]):[0-5][0-9]|14:00))', value):
+            return dt.datetime.fromisoformat(value).date()
+    except ValueError:
+        pass
+    return None
+
+
+def _finished_encounter_binding(resource):
+    if not isinstance(resource, dict) or resource.get('resourceType') != 'Encounter' or resource.get('status') != 'finished':
+        return None
+    identity, subject, period = resource.get('id'), resource.get('subject'), resource.get('period')
+    if (not isinstance(identity, str) or not _local_reference('Encounter/' + identity, 'Encounter')
+            or not isinstance(subject, dict) or not isinstance(period, dict)):
+        return None
+    patient = subject.get('reference')
+    day = _visit_day(period.get('start'), allow_timestamp=True)
+    return (patient, day) if _local_reference(patient, 'Patient') and day else None
+
+
+def _read_binding_resource(reference):
+    try:
+        return request('GET', '/fhir/R4/' + reference)
+    except (RuntimeError, OSError, ValueError):
+        return None
+
+
+def _reference(value):
+    return value.get('reference') if isinstance(value, dict) else None
+
+
+def _task_window(task):
+    restriction = task.get('restriction')
+    period = restriction.get('period') if isinstance(restriction, dict) else None
+    return period if isinstance(period, dict) else {}
+
+
+def _typed_task_values(task, field, purpose):
+    entries = task.get(field, [])
+    if isinstance(entries, list):
+        for entry in entries:
+            if isinstance(entry, dict) and isinstance(entry.get('type'), dict) and entry['type'].get('text') == purpose:
+                yield entry
+
+
+def _task_binding(task, read_resource):
+    """Identify the business obligation from independently stored FHIR resources."""
+    mismatch = {'status': 'mismatch'}
+    if (not isinstance(task, dict) or task.get('resourceType') != 'Task'
+            or not isinstance(task.get('id'), str) or not _local_reference('Task/' + task['id'], 'Task')
+            or task.get('intent') != 'plan' or not _supported_task(task)):
+        return mismatch
+    patient_ref = _reference(task.get('for'))
+    dates = [i.get('valueDate') for i in _typed_task_values(task, 'input', 'Index visit date')]
+    encounters = [_reference(i.get('valueReference')) for i in _typed_task_values(task, 'input', 'Index event')]
+    if (not _local_reference(patient_ref, 'Patient') or len(dates) != 1 or not _visit_day(dates[0])
+            or len(encounters) != 1 or not _local_reference(encounters[0], 'Encounter')):
+        return mismatch
+    day, encounter_ref = dates[0], encounters[0]
+    suffix = ':followup:' + day
+    keys = [key.removesuffix(suffix) for key in _business_ids(task)
+            if key.startswith('patient:') and key.endswith(suffix)]
+    if len(keys) != 1 or keys[0] == 'patient:':
+        return mismatch
+    patient = read_resource(patient_ref)
+    if patient is None:
+        return {'status': 'unverified'}
+    if (not isinstance(patient, dict) or patient.get('resourceType') != 'Patient'
+            or patient.get('id') != patient_ref.split('/')[1] or keys[0] not in _business_ids(patient)):
+        return mismatch
+    encounter = read_resource(encounter_ref)
+    if encounter is None:
+        return {'status': 'unverified'}
+    if (_finished_encounter_binding(encounter) != (patient_ref, _visit_day(day))
+            or encounter['id'] != encounter_ref.split('/')[1]):
+        return mismatch
+    return {'status': 'verified', 'patient_id': keys[0].removeprefix('patient:'), 'index_date': day}
+
+
+def _require_task_binding(task, patient_ref, patient_id, day):
+    if isinstance(task, dict) and _reference(task.get('for')) == patient_ref:
+        binding = _task_binding(task, _read_binding_resource)
+        if binding['status'] == 'unverified':
+            raise RuntimeError('Clinical follow-up Task sources could not be verified')
+        if binding.get('patient_id') == patient_id and binding.get('index_date') == day:
+            return
+    raise ValueError('Clinical Task does not match the reviewed follow-up obligation')
+
+
+def _reviewed_encounters(task, patient, window, read_encounter):
+    dates = [_visit_day(entry.get('valueDate')) for entry in _typed_task_values(task, 'input', 'Index visit date')]
+    if not _local_reference(patient, 'Patient') or not isinstance(window, dict) or len(dates) != 1 or not dates[0]:
+        return []
+    start, end = _visit_day(window.get('start')), _visit_day(window.get('end'))
+    if not start or not end or end < start:
+        return []
+    excluded = set()
+    for entry in _typed_task_values(task, 'input', 'Index event'):
+        ref = entry.get('valueReference')
+        if isinstance(ref, dict) and _local_reference(ref.get('reference'), 'Encounter'):
+            excluded.add(ref['reference'])
+    evidence = []
+    for entry in _typed_task_values(task, 'output', REVIEWED_VISIT_OUTPUT):
+        ref = entry.get('valueReference')
+        reference = ref.get('reference') if isinstance(ref, dict) else None
+        if not _local_reference(reference, 'Encounter') or reference in excluded:
+            continue
+        excluded.add(reference)
+        resource = read_encounter(reference)
+        visit = _finished_encounter_binding(resource)
+        if (visit and resource['id'] == reference.split('/')[1] and visit[0] == patient
+                and dates[0] < visit[1] and start <= visit[1] <= end):
+            evidence.append(reference)
+    return evidence
+
+
+def _task_summary(task, read_resource, verify_evidence=True):
+    patient = _reference(task.get('for'))
+    window = _task_window(task)
+    binding = _task_binding(task, read_resource)
+    mode = 'reviewed-visit-only' if _supported_task(task) else 'unsupported'
+    evidence = []
+    if task['status'] == 'completed' and verify_evidence and binding['status'] == 'verified':
+        evidence = _reviewed_encounters(task, patient, window, read_resource)
+    if task['status'] == 'completed' and not evidence:
+        mode = 'legacy-unverified'
+    return {'id': task['id'], 'status': task['status'], 'patient': patient,
+            'window': window, 'version': task['meta']['versionId'],
+            'completion_mode': mode, 'evidence': evidence, 'binding': binding}
+
+
 def tasks():
-    rows = search('Task', {'_count': '200', '_sort': '-_lastUpdated'})
-    result = []
-    for task in rows:
-        evidence = [reference for item in task.get('output', [])
-                    if isinstance(reference := item.get('valueReference', {}).get('reference'), str)
-                    and re.fullmatch(r'Encounter/[A-Za-z0-9.-]{1,64}', reference)]
-        supported = _supported_task(task)
-        mode = 'reviewed-visit-only' if supported else 'unsupported'
-        if task['status'] == 'completed' and not evidence:
-            mode = 'legacy-unverified'
-        result.append({'id': task['id'], 'status': task['status'], 'patient': task.get('for', {}).get('reference'),
-                       'window': task.get('restriction', {}).get('period'), 'version': task['meta']['versionId'],
-                       'completion_mode': mode, 'evidence': evidence})
-    return result
+    read_resource = cache(_read_binding_resource)
+    return [_task_summary(task, read_resource) for task in search('Task', {'_count': '200', '_sort': '-_lastUpdated'})]
+
+
+def followup_task(task_id, *, verify_evidence=True):
+    if not isinstance(task_id, str) or not re.fullmatch(r'[A-Za-z0-9.-]{1,64}', task_id) or task_id in ('.', '..'):
+        raise ValueError('Invalid clinical Task identifier')
+    task = request('GET', '/fhir/R4/Task/' + task_id)
+    if task.get('resourceType') != 'Task' or task.get('id') != task_id:
+        raise ValueError('Clinical Task identity did not match')
+    return _task_summary(task, cache(_read_binding_resource), verify_evidence)
+
+
+def followup_candidates(patient_id, index_date):
+    """Return a current Task only when the obligation's business key resolves uniquely."""
+    key = 'patient:' + patient_id + ':followup:' + index_date
+    matches = search('Task', {'identifier': SYSTEM + '|' + key})
+    if len(matches) != 1:
+        return []
+    return [followup_task(matches[0]['id'], verify_evidence=False)]
 
 
 def complete_task(task_id, version):
