@@ -4,7 +4,7 @@ version = "0.4.0"
 description = "Local clinical review, evidence provenance and prescription analytics workbench"
 readme = "README.md"
 requires-python = ">=3.11"
-license = "AGPL-3.0-only"
+license = "LicenseRef-MITNC-1.0"
 authors = [{name = "Xinbo Yu"}]
 dependencies = [
   "fastapi==0.143.0",

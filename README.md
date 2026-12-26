@@ -290,6 +290,6 @@ This is a fresh source-only distribution. It includes no private project history
 
 ## License and contributions
 
-The integrated application is **AGPL-3.0-only** because it incorporates AGPL ClinData Relay code. MingYiRx and ThreeUI notices and the Geist OFL remain in effect for their components; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The UI includes a source link for this release. When serving a modified version, keep that link aligned with the version actually served and comply with the applicable license terms.
+Department Agent is source-available under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). This covers the original application code, including the ClinData Relay OCR and MingYiRx code in this revision. Earlier releases keep their original terms. ThreeUI, Geist and other third-party components retain their own licenses. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Keep reported issues and pull requests free of patient information and secrets.

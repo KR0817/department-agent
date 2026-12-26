@@ -1,6 +1,6 @@
 # MingYiRx prescription module
 
-This source-only module retains the original prescription analytics, cohort and network calculations, source-separated dashboard, exact-prescription teaching renderer, reviewed case import, longitudinal comparisons, and append-only local collections. It is bundled with the integrated Department Agent under its upstream MIT license.
+This source-only module retains the original prescription analytics, cohort and network calculations, source-separated dashboard, exact-prescription teaching renderer, reviewed case import, longitudinal comparisons, and append-only local collections. The original module code in this revision uses the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). Third-party components retain [their own terms](../THIRD_PARTY_NOTICES.md).
 
 ## Public demonstration
 

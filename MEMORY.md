@@ -12,11 +12,11 @@ The public demonstration must use independently generated fixtures and relative 
 
 ## Public release decisions
 
-- The integrated source uses AGPL-3.0-only, matching the incorporated ClinData Relay license. MIT and OFL notices remain attached to their components.
+- As of 2026-12-26, the owner has relicensed the integrated source, ClinData Relay OCR and MingYiRx module under MITNC-1.0. Retain prior AGPL and MIT notices for provenance and preserve third-party terms.
 - The synthetic knowledge path is explicit and deterministic; it is not model inference. Frozen literature and historical corpus-bound benchmarks are excluded. Tests that require the missing frozen corpus report a skip.
 - The 14 prescription resources are generated under ignored work directories. Existing renderers supply the aggregate, clinical, exact-prescription and inheritance views. The report and report CSVs are invented display fixtures.
 - The launcher uses only loopback services, per-run persistence and an operating-system file lock. It stops only processes it started. The integration smoke exercises clinical review, prescription revision persistence and a restart without invoking a model.
-- The source link points to the matching public release tag. Publishing a modified service requires an updated source offer.
+- The workbench links to the public source repository. Earlier AGPL releases retain their source offers and original terms.
 - Windows CI may return an 8.3 short path for temporary directories. Tests that mock a checkout root must resolve that root, matching production path canonicalization; the private-output location and Git-ignore guards remain unchanged.
 
 ## Workbench UI optimization - 2026-10-29

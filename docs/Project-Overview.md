@@ -109,7 +109,8 @@ stores existing account-scoped drafts and local application state. Clinical FHIR
 integration has its own configured pathway; the public demo starts synthetic FHIR.
 External model keys stay in server process configuration and are never placed in
 the browser. The release retains locked Python/npm dependencies and third-party
-notices, with the integrated source licensed AGPL-3.0-only.
+notices. Version 0.4.0 was released under AGPL-3.0-only. The current source
+uses [MITNC-1.0](../LICENSE).
 
 Start from a Git clone, run `uv sync --frozen`, install frontend dependencies with
 `npm --prefix frontend ci --ignore-scripts`, build with

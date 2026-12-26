@@ -1,18 +1,18 @@
 # Third-party notices and source boundaries
 
-Department Agent is distributed under **AGPL-3.0-only**; see [LICENSE](LICENSE).
-Repository-authored integration, release tooling and the original knowledge-module
-source are offered under that license in this release. The notices below preserve
-the separate licenses and attribution of incorporated components. A top-level
-license does not replace those notices or grant rights to separately supplied data.
+The [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) covers the original
+Department Agent code, integration, release tooling and knowledge module.
+The copyright holder also licenses the ClinData Relay OCR and MingYiRx code
+in this revision under MITNC-1.0. Earlier distributions keep their original
+terms. Third-party licenses and rights to separately supplied data are unchanged.
 
 ## ClinData Relay OCR
 
 - Upstream project: [KR0817/clin-data-relay](https://github.com/KR0817/clin-data-relay).
 - Incorporated source: upstream `app/ocr.py`, retained as
   `clinical/vendor/relay_ocr.py`.
-- License: **AGPL-3.0-only**, explicitly identified in the upstream project README.
-- License text: [ClinData Relay AGPL v3](licenses/ClinData-Relay-AGPL-3.0.txt).
+- Current license: [MITNC-1.0](clinical/vendor/RELAY-LICENSE).
+- License at import: [AGPL-3.0-only](licenses/ClinData-Relay-AGPL-3.0.txt).
 - The imported OCR source was byte-identical to the locally verified upstream
   source at intake: SHA-256
   `3e4dcd697eaafcf218904ecf0b1cc6e3f6df879626d9682260850d16e57c0597`.
@@ -21,24 +21,14 @@ The clinical `fhir_http.py` helper originated in the author's synthetic FHIR
 workflow verifier. Its recorded source was the author's `verify-workflow.py`;
 it is not attributed here as a verified upstream ClinData Relay file.
 
-For a modified version served to remote users, retain an accessible offer of its
-corresponding source as required by AGPL section 13. The [GNU license
-text](https://www.gnu.org/licenses/agpl-3.0.html) describes the applicable terms.
-The repository's application source, build scripts and documented installation
-steps form its source distribution; a source link must correspond to the actual
-version being served.
-
 ## MingYiRx
 
 - Source component: the author's MingYiRx prescription-analysis software.
 - Copyright: **2026 Xinbo Yu**.
-- Original component license: **MIT**.
-- License text: [MingYiRx MIT](licenses/MingYiRx-MIT.txt).
+- Current license: [MITNC-1.0](prescription/LICENSE).
+- License at import: [MingYiRx MIT](licenses/MingYiRx-MIT.txt).
 
-The original MIT copyright and permission notice remain applicable to the
-incorporated MingYiRx source. The integrated distribution is offered under the
-top-level AGPL terms with this notice preserved. The original MingYiRx license
-covered software; it did not license clinical records, third-party articles or
+The software license excludes clinical records, third-party articles and
 private study outputs.
 
 ## ThreeUI Community adaptations
@@ -68,8 +58,7 @@ granted by this project's license. Such media are outside this distribution.
 - License text: [Geist OFL](licenses/Geist-OFL-1.1.txt); the notice is also retained
   beside the clinical font files.
 
-The font retains its own OFL terms and is not relicensed as AGPL. Bundling the font
-with the application does not change the font's license. See the [official OFL
+The bundled font retains its own OFL terms. See the [official OFL
 text](https://openfontlicense.org/open-font-license-official-text/) for its terms.
 
 ## React consultation dependencies
